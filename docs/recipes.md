@@ -85,6 +85,25 @@ The default is `~/.local/state/cove`. `cache/` holds package-manager data.
 use the state directory, you can remove obsolete pin directories under
 `tools/` to release their roots. Nix can then collect unused store paths.
 
+## Share a local server
+
+Use `--group demo` to give two commands a private `localhost`. Open two
+terminals in the same project directory. If you used the
+[quick start](../README.md#try-it), enter `nix shell github:angristan/cove`
+in the second terminal too.
+
+```sh
+# Terminal 1: serve the current directory until you press Ctrl+C
+cove --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
+
+# Terminal 2: read the file created in the quick start
+cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/result.txt
+# /workspace
+```
+
+The host’s `localhost:8000` stays separate. The private network disappears
+when the last member exits.
+
 ## Run browser tests without internet
 
 Chromium can treat a loopback-only machine as offline. `--browser-group`
