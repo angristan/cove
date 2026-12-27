@@ -1,7 +1,9 @@
 namespace cove
 
-// Blood 0.0.23's DNS helper counts the trailing dot against its 253 byte
-// limit. Use libc's IPv4-only query so even a full-length name is absolute.
+// Blood counts the trailing dot against its 253-byte limit. Replace this
+// libc lookup once the pinned resolver accepts 253-byte names plus the dot
+// and we can still check every IPv4 answer.
+// https://github.com/anomalyco/blood/issues/8866
 priv extern service AddressInfo {
     fn lookup(name: std.ffi.CStr, port: std.ffi.CStr, hints: std.sys.CAddrInfo,
         mut result: Option<std.ffi.Ptr<std.sys.CAddrInfo>>) -> i32 = "getaddrinfo"
@@ -68,7 +70,9 @@ priv layer SystemDial: Dial needs { std.os.Libc, SocketOptions } {
         let _ = SocketOptions.timeout(fd, level, option, value, length)?
     }
     fn connect(fd: i32, addr: std.os.SockAddrIn, length: u32) fails { std.os.Errno } {
-        // Reject EINTR: connect_fd would finish the handshake with an unbounded poll.
+        // Fail on EINTR. Switch back to std.os.connect_fd once our pinned
+        // Blood version honors SO_SNDTIMEO after an interruption.
+        // https://github.com/anomalyco/blood/issues/8871
         let _ = std.os.Libc.connect(fd, addr, length)?
     }
 }
