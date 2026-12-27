@@ -18,9 +18,10 @@ The [build](../default.nix) pins the Blood toolchain, generates the
 [configuration](../src/config.blood) with store paths, runs the native Blood
 tests, type checks and lints the package, then builds a release binary.
 The Blood tests cover the [proxy policy](../src/egress.blood) with local
-DNS and route fixtures. A [socket test](../tests/dial.c) checks that Cove
-never connects if interface binding fails. Nix supplies the C toolchain for
-Linux system calls and socket I/O. The compiler stays out of the sandbox.
+DNS and route fixtures. A [socket test](../src/dial.blood) checks that Cove
+never connects if interface binding fails. The launcher calls libc and the
+Linux kernel through Blood’s foreign function interface. The compiler stays
+out of the sandbox.
 
 For a quick check without a project, run a command from a fresh directory:
 

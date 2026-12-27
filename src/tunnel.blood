@@ -1,0 +1,109 @@
+namespace cove
+
+// Linux poll takes a pollfd pointer and a count, matching a Blood slice.
+// The control process watches up to 34 descriptors, beyond std.os.PollBatch.
+priv extern service Socket {
+    fn poll(mut fds: [std.os.PollFd], ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn send(fd: i32, buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(fd: i32, mut buf: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+}
+
+priv const MSG_DONTWAIT: i32 = 0x40
+priv const SEND_FLAGS: i32 = std.os.MSG_NOSIGNAL | MSG_DONTWAIT
+
+priv fn readable(fd: i32) -> std.os.PollFd {
+    std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }
+}
+
+priv fn ready(fd: i32, events: i16, deadline: u64) -> bool needs { Socket, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return false }
+    let ms = (deadline - now + 999999) / 1000000
+    let one = [std.os.PollFd { fd, events, revents: 0 }]
+    (Socket.poll(mut one, ms.to_i32()) ?? 0) > 0
+}
+
+// Discard all headers. The first CRLF ends the request line; the first
+// blank line must end the buffer. No tunnel data is allowed before 200.
+priv fn request(client: i32) -> str needs { Socket, std.sys.Clock } fails { Denied } {
+    let deadline = std.sys.Clock.now() + 8000000000
+    let limit: u64 = 8192
+    let buf = Vec.filled<u8>(limit, 0)
+    let used: u64 = 0
+    let line: u64 = 0
+    while used < buf.len() && ready(client, std.os.POLLIN, deadline) {
+        let space = buf.slice_mut(used, limit)
+        let n = Socket.recv(client, mut space, 0) catch { _ => fail Denied {} }
+        if n == 0 { break }
+        let start = if used == 0 { 1 } else { used }
+        used += n.to_u64()
+        for i in start..used {
+            if buf[i - 1] != '\r' || buf[i] != '\n' { continue }
+            if line == 0 {
+                if i == 1 { fail Denied {} }
+                line = i - 1
+            } else if i >= 3 && buf[i - 3] == '\r' && buf[i - 2] == '\n' {
+                if i + 1 != used { fail Denied {} }
+                return std.text.from_utf8_slice(buf[..line]) catch { _ => fail Denied {} }
+            }
+        }
+    }
+    fail Denied {}
+}
+
+priv fn send_all(fd: i32, data: [u8]) -> bool needs { Socket, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 30000000000
+    let sent: u64 = 0
+    while sent < data.len() {
+        let n = Socket.send(fd, data[sent..], SEND_FLAGS) catch {
+            e => {
+                if e.code == std.os.EAGAIN && ready(fd, std.os.POLLOUT, deadline) { continue }
+                return false
+            }
+        }
+        if n == 0 { return false }
+        sent += n.to_u64()
+    }
+    true
+}
+
+priv fn tunnel(upstream: i32) needs { Socket, std.sys.Clock } {
+    if !send_all(0, "HTTP/1.1 200 Connection Established\r\n\r\n") { return }
+    let pair = [readable(0), readable(upstream)]
+    let bytes = Vec.filled<u8>(65536, 0)
+    while (Socket.poll(mut pair, 90000) ?? 0) > 0 {
+        for i in 0..2 {
+            if pair[i].revents == 0 { continue }
+            let n = Socket.recv(pair[i].fd, mut bytes, 0) ?? 0
+            if n == 0 || !send_all(pair[1 - i].fd, bytes[..n.to_u64()]) { return }
+        }
+    }
+}
+
+// Only the worker sees the untrusted request. Never log client data.
+fn serve_connect() needs { Linux, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, Socket, Resolver, Dial } {
+    let result = try { upstream(request(0)?)? }
+    if result is .Ok(fd) {
+        defer close_fd(fd)
+        tunnel(fd)
+        return
+    }
+    // A client may already have disconnected while the lookup was running.
+    let _sent = Socket.send(0, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", SEND_FLAGS) ?? 0
+}
+
+test "CONNECT reads only the first line and enforces the header limit" {
+    provide { Socket, std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        let fd = server.borrow().raw_fd()
+        let line = "CONNECT example.org:443 HTTP/1.1"
+        std.sys.Net.send(client, "$line\r\nHost: ignored\r\n\r\n")?
+        assert request(fd)? == line
+        std.sys.Net.send(client, "$line\r\n\r\nearly data")?
+        assert (try request(fd)).is_err()
+        std.sys.Net.send(client, std.text.repeat("x", 8192))?
+        assert (try request(fd)).is_err()
+    }
+}

@@ -1,40 +1,5 @@
 namespace cove
 
-extern service Linux {
-    fn serve(listener: i32) -> i32 = "cove_serve";
-    fn request(mut buf: [u8]) -> i64 = "cove_request";
-    fn resolve(host: std.ffi.CStr, mut addresses: [u32]) -> i64 = "cove_resolve";
-    fn dial(address: u32, device: std.ffi.CStr) -> i32 = "cove_dial";
-    fn reject() = "cove_reject";
-    fn tunnel(upstream: i32) = "cove_tunnel";
-    fn prepare() -> i32 = "cove_stdio";
-    fn death_signal() -> i32 = "cove_pdeathsig";
-    fn private_dir(path: std.ffi.CStr) -> i32 = "cove_private";
-    fn lock(path: std.ffi.CStr, op: i32) -> i32 fails { std.os.Errno } = "cove_lock";
-    fn uid() -> u32 = "getuid";
-    fn pid() -> i32 = "getpid";
-    fn parent() -> i32 = "getppid";
-    fn umask(mask: u32) -> u32 = "umask";
-    fn close(fd: i32) -> i32 = "close";
-    fn read(fd: i32, mut buffer: [u8]) -> i64 fails { std.os.Errno } = "read";
-}
-
-fn close_fd(fd: i32) needs { Linux } {
-    let _rc = Linux.close(fd)
-}
-
-fn lock_file(path: str, op: i32) -> i32 needs { Linux } fails { Failure } {
-    provide { std.mem.Arena } {
-        let p = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Failure { message: "invalid lock path" } }
-        Linux.lock(p, op) catch {
-            e => {
-                if e.code == std.os.EAGAIN { fail Failure { message: "sandbox cache busy" } }
-                fail Failure { message: "cannot lock $path (errno ${e.code})" }
-            }
-        }
-    }
-}
-
 fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { Failure } {
     let pair = std.sys.PipePair { read: -1, write: -1 }
     let _rc = std.sys.ProcSys.pipe2(mut pair, 0o2000000) catch {
@@ -114,9 +79,8 @@ fn spawn(child: Child) -> i32 needs { Linux, std.sys.ProcSys } fails { Failure }
 // posix_spawn has no pre-exec callback. The child arms its own death
 // signal, checking the parent again in case cancellation raced setup.
 fn child_exec(args: Vec<str>) needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
-    if args.len() < 3 || Linux.death_signal() != 0 || args[1] != "${Linux.parent()}" {
-        fail Failure { message: "launcher exited during startup" }
-    }
+    if args.len() < 3 { fail Failure { message: "missing child arguments" } }
+    watch_parent(args[1])?
     let path = args[2]
     let nix = config("NIX_BIN")
     if path != config("BWRAP") && path != "$nix/nix" && path != "$nix/nix-store" {

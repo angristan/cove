@@ -10,17 +10,17 @@ priv fn restore_mask(mask: u32) needs { Linux } {
     let _old = Linux.umask(mask)
 }
 
-priv fn private_dir(path: str) needs { Linux, std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn private_dir(path: str) needs { Linux, std.os.Libc, std.sys.Fs } fails { Failure, std.sys.IoError } {
     let mask = Linux.umask(0o077)
     defer restore_mask(mask)
     std.sys.Fs.make_dir_all(path)?
-    provide { std.mem.Arena } {
-        let p = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Failure { message: "invalid directory" } }
-        if Linux.private_dir(p) != 1 { fail Failure { message: "expected private directory: $path" } }
+    let st = std.os.lstat(path) catch { e => fail std.sys.io_of(e.code, path) }
+    if !(std.sys.stat_meta(st).kind is .Dir) || std.sys.stat_uid(st) != Linux.uid() || std.sys.stat_mode(st) & 0o077 != 0 {
+        fail Failure { message: "expected private directory: $path" }
     }
 }
 
-priv fn state_dir(work: str) -> str needs { Linux, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+priv fn state_dir(work: str) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
     let .Some(dir) = std.sys.Env.var("HOME") else { fail Failure { message: "missing HOME" } }
     let home = std.sys.Fs.resolve(dir)?
     // An invalid override must never select the shared default cache.
@@ -73,7 +73,7 @@ priv fn environment(mut cmd: Vec<str>) {
 }
 
 priv fn run(opt: Options, exe: str) -> u8
-        needs { Linux, Policy, std.sys.ProcSys, std.sys.Env, std.sys.Fs }
+        needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
         fails { Failure, std.sys.IoError } {
     let work = std.sys.Fs.resolve(".")?
     let state = state_dir(work)?
@@ -122,8 +122,8 @@ priv fn run(opt: Options, exe: str) -> u8
 }
 
 priv fn launch() -> u8
-        needs { Linux, Policy, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
-            std.sys.Clock, std.sys.Unix, std.sys.Process }
+        needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
+            std.sys.Clock, std.sys.Unix, std.sys.Process, Socket, Resolver, Dial, std.os.Libc }
         fails { Failure, std.sys.IoError } {
     let args: Vec<str> = []
     for word in std.os.args_bytes() {
@@ -135,9 +135,13 @@ priv fn launch() -> u8
         child_exec(args)?
         return 125
     }
-    if Linux.prepare() != 0 { fail Failure { message: "cannot protect inherited descriptors" } }
+    prepare()?
     if args[0] == "__proxy" { serve_proxy()?; return 0 }
-    if args[0] == "__connect" { serve_connect(); return 0 }
+    if args[0] == "__connect" && args.len() == 2 {
+        watch_parent(args[1])?
+        serve_connect()
+        return 0
+    }
     if args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out("${usage()}\n")?
         return 0
@@ -175,10 +179,13 @@ priv fn launch() -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, Linux, Policy } {
-        launch() catch {
-            Failure { message } => { std.sys.Stdio.eprintln("cove: $message"); 125 },
-            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("cove: $path: ${kind.message()}"); 125 },
+    provide { std.sys.Host, std.sys.ProcSys, Linux, Socket, std.os.Libc,
+        AddressInfo, std.Unsafe, SocketOptions } {
+        provide { SystemResolver, SystemDial } {
+            launch() catch {
+                Failure { message } => { std.sys.Stdio.eprintln("cove: $message"); 125 },
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("cove: $path: ${kind.message()}"); 125 },
+            }
         }
     }
 }

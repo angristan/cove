@@ -1,30 +1,76 @@
 namespace cove
 
-priv extern service Policy {
-    fn member(fd: i32) -> i32 fails { std.os.Errno } = "policy_member"
-    fn register(fd: i32) -> i32 fails { std.os.Errno } = "policy_register"
-    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
-    fn setns(fd: i32, flags: i32) -> i32 fails { std.os.Errno } = "setns"
-    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
-    fn getuid() -> u32 = "getuid"
-    fn getgid() -> u32 = "getgid"
-    fn loopback() -> i32 fails { std.os.Errno } = "policy_loopback"
-    fn net_admin() -> i32 fails { std.os.Errno } = "policy_net_admin"
-    fn drop_caps() -> i32 fails { std.os.Errno } = "policy_drop_caps"
-    fn close(fd: i32) -> i32 = "close"
+priv const NAMESPACES: i32 = 0x10000000 | 0x40000000 // CLONE_NEWUSER | CLONE_NEWNET
+priv const F_GETLK: i32 = 5
+priv const F_SETLK: i32 = 6
+priv const F_RDLCK: i16 = 0
+priv const F_WRLCK: i16 = 1
+priv const F_UNLCK: i16 = 2
 
-    fn abi() -> i32 fails { std.os.Errno } = "policy_abi"
-    fn ruleset(fs: u64, net: u64, scope: u64) -> i32 fails { std.os.Errno } = "policy_ruleset"
-    fn path(fd: i32, path: std.ffi.CStr, access: u64) -> i32 fails { std.os.Errno } = "policy_path"
-    fn port(fd: i32, port: u64, access: u64) -> i32 fails { std.os.Errno } = "policy_port"
-    fn no_new_privs() -> i32 fails { std.os.Errno } = "policy_no_new_privs"
-    fn restrict_self(fd: i32) -> i32 fails { std.os.Errno } = "policy_restrict_self"
+// POSIX record locks cover the entire file and are independent of flock.
+@repr(C) @derive(Copy)
+priv struct Flock {
+    kind: i16
+    whence: i16 = 0 // SEEK_SET
+    start: i64 = 0
+    len: i64 = 0
+    pid: i32 = 0
 }
 
-priv const NAMESPACES: i32 = 0x10000000 | 0x40000000 // CLONE_NEWUSER | CLONE_NEWNET
+priv fn member(fd: i32) -> i32 needs { Linux } fails { std.os.Errno } {
+    let lock = Flock { kind: F_WRLCK }
+    let _ = Linux.fcntl(fd, F_GETLK, mut lock)?
+    if lock.kind == F_UNLCK { return 0 }
+    if lock.pid <= 0 { fail std.os.Errno { code: std.os.EINVAL } }
+    lock.pid
+}
 
-priv fn close_policy_fd(fd: i32) needs { Policy } {
-    let _ = Policy.close(fd)
+priv const SIOCGIFFLAGS: u64 = 0x8913
+priv const SIOCSIFFLAGS: u64 = 0x8914
+priv const IFF_UP: i16 = 1
+
+// struct ifreq: IFNAMSIZ bytes followed by a 24-byte union beginning with ifr_flags.
+@repr(C) @derive(Copy)
+@align(8)
+priv struct IfReq {
+    name: [u8; 16] = [0; 16]
+    flags: i16 = 0
+    padding: [u8; 22] = [0; 22]
+}
+
+priv fn loopback() needs { Linux } fails { std.os.Errno } {
+    let fd = Linux.socket(std.os.AF_INET, std.os.SOCK_DGRAM | std.os.SOCK_CLOEXEC, 0)?
+    defer close_fd(fd)
+    let iface = IfReq {}
+    iface.name[0] = 'l'
+    iface.name[1] = 'o'
+    let _ = Linux.ioctl(fd, SIOCGIFFLAGS, mut iface)?
+    iface.flags |= IFF_UP
+    let _ = Linux.ioctl(fd, SIOCSIFFLAGS, mut iface)?
+}
+
+priv const CAP_NET_ADMIN: u32 = 12
+priv const PR_CAP_AMBIENT: i32 = 47
+priv const PR_CAP_AMBIENT_RAISE: u64 = 2
+
+@repr(C) @derive(Copy)
+priv struct CapHeader {
+    version: u32 = 0x20080522 // _LINUX_CAPABILITY_VERSION_3
+    pid: i32 = 0
+}
+
+// Version 3 takes two consecutive triples, for capabilities 0..31 and 32..63.
+@repr(C) @derive(Copy)
+priv struct CapData {
+    effective: u32
+    permitted: u32
+    inheritable: u32
+    upper: [u32; 3] = [0; 3]
+}
+
+priv fn set_caps(mask: u32) needs { Linux } fails { std.os.Errno } {
+    let data = CapData { effective: mask, permitted: mask, inheritable: mask }
+    let _ = Linux.capset(CapHeader {}, data)?
 }
 
 // procfs needs a direct write to the existing file, without atomic replacement.
@@ -42,38 +88,39 @@ priv fn ip(args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure } {
 }
 
 priv fn create_group(browser: bool)
-        needs { Linux, Policy, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
-    let uid = Policy.getuid()
-    let gid = Policy.getgid()
-    let _ = Policy.unshare(NAMESPACES)?
+    let uid = Linux.uid()
+    let gid = Linux.getgid()
+    let _ = Linux.unshare(NAMESPACES)?
     write_map("/proc/self/uid_map", "$uid $uid 1\n")?
     write_map("/proc/self/setgroups", "deny\n")?
     write_map("/proc/self/gid_map", "$gid $gid 1\n")?
-    let _ = Policy.loopback()?
+    loopback()?
     if browser {
         // Only the pinned ip helper needs CAP_NET_ADMIN across exec.
         // Chromium counts non-loopback interfaces. No peer or gateway.
-        let _ = Policy.net_admin()?
+        set_caps(1 << CAP_NET_ADMIN)?
+        let _ = Linux.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_ADMIN.to_u64(), 0, 0)?
         ip(["link", "add", "cove0", "up", "type", "dummy"])?
         ip(["addr", "add", "192.0.2.1/32", "dev", "cove0"])?
     }
 }
 
 priv fn enter_group(fd: i32, browser: bool)
-        needs { Linux, Policy, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
     loop {
-        let pid = Policy.member(fd)?
+        let pid = member(fd)?
         if pid == 0 { return create_group(browser)? }
 
         // Under the exclusive flock members can leave but cannot join. Check
         // the lock again after pinning the PID, even if pidfd_open failed.
-        let peer = try Policy.pidfd_open(pid, 0)
-        defer { if peer is .Ok(pinned) { close_policy_fd(pinned) } }
-        if Policy.member(fd)? != pid { continue }
+        let peer = try Linux.pidfd_open(pid, 0)
+        defer { if peer is .Ok(pinned) { close_fd(pinned) } }
+        if member(fd)? != pid { continue }
         let pinned = peer?
-        Policy.setns(pinned, NAMESPACES) catch {
+        Linux.setns(pinned, NAMESPACES) catch {
             std.os.Errno { code } if code == std.os.ESRCH => continue
             e => fail e
         }
@@ -82,26 +129,27 @@ priv fn enter_group(fd: i32, browser: bool)
 }
 
 priv fn register_group(file: std.os.Fd, browser: bool)
-        needs { Linux, Policy, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
     std.sys.Fs.lock(file, .Exclusive)?
     let net = std.path.OsPath.from_str("/proc/self/ns/net")
     let host = std.sys.Fs.stat_follow_os(net)?.inode
     let fd = file.borrow().raw_fd()
     {
-        defer { let _ = Policy.drop_caps()? }
+        defer set_caps(0)?
         enter_group(fd, browser)?
     }
     if std.sys.Fs.stat_follow_os(net)?.inode == host {
         fail Failure { message: "still in host network namespace" }
     }
-    let _ = Policy.register(fd)?
+    let lock = Flock { kind: F_RDLCK }
+    let _ = Linux.fcntl(fd, F_SETLK, mut lock)?
     std.sys.Fs.lock(file, .Unlock)?
 }
 
 // Leave the CLOEXEC descriptor in the CLI parent until exit. Its POSIX read
 // lock identifies a live member and disappears even when the parent is killed.
-fn join(dir: str, browser: bool) needs { Linux, Policy, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
+fn join(dir: str, browser: bool) needs { Linux, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
     try {
         let file = std.sys.Fs.open(std.path.join(dir, "members"), .ReadWriteCreate)?
         errdefer std.sys.Fs.close_quiet(move file)
@@ -112,4 +160,12 @@ fn join(dir: str, browser: bool) needs { Linux, Policy, std.sys.Fs, std.sys.Proc
         std.os.Errno { code } => fail Failure { message: "group: errno $code" }
         _ => ?
     }
+}
+
+test "Linux x86-64 group policy layouts" {
+    assert std.mem.size_of<Flock>() == 32
+    assert std.mem.size_of<IfReq>() == 40
+    assert std.mem.align_of<IfReq>() == 8
+    assert std.mem.size_of<CapHeader>() == 8
+    assert std.mem.size_of<CapData>() == 24
 }

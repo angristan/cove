@@ -31,14 +31,14 @@ assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 pkgs.runCommand "cove"
   {
     meta.mainProgram = "cove";
-    nativeBuildInputs = [ blood pkgs.stdenv.cc ];
+    nativeBuildInputs = [ blood ];
     BLOOD_OFFLINE = "1";
     BLOOD_DAEMON = "0";
     BLOOD_TOOLCHAIN = "local";
     BLOOD_DIRECT_LD = "0";
     src = pkgs.lib.fileset.toSource {
       root = ./src;
-      fileset = pkgs.lib.fileset.fileFilter (f: f.hasExt "blood" || f.hasExt "c") ./src;
+      fileset = pkgs.lib.fileset.fileFilter (f: f.hasExt "blood") ./src;
     };
     paths = pkgs.replaceVars ./src/config.blood runtime;
   }
@@ -48,9 +48,6 @@ pkgs.runCommand "cove"
     chmod -R u+w project
     cd project
     cp "$paths" config.blood
-    cc -Wall -Wextra -Werror -UNDEBUG proxy.c ${./tests/dial.c} \
-      -Wl,--wrap=getaddrinfo,--wrap=setsockopt,--wrap=connect -o "$TMPDIR/test-dial"
-    "$TMPDIR/test-dial"
     blood test --engine native
     blood check
     blood lint

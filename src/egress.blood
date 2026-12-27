@@ -54,7 +54,7 @@ priv fn choose_v4(answers: [u32]) -> std.sys.Ipv4Addr fails { Denied } {
     std.sys.Ipv4Addr.from_bits(answers[0])
 }
 
-priv fn resolve_v4(host: str) -> std.sys.Ipv4Addr needs { Linux } fails { Denied } {
+priv fn resolve_v4(host: str) -> std.sys.Ipv4Addr needs { Resolver } fails { Denied } {
     let numeric = for i in 0..host.len() {
         let c = host.byte(i)
         if c != '.' && !std.text.is_ascii_digit(c) { break false }
@@ -65,15 +65,7 @@ priv fn resolve_v4(host: str) -> std.sys.Ipv4Addr needs { Linux } fails { Denied
         return ip
     }
 
-    // One compressed A record takes at least 16 bytes in a DNS message
-    // of at most 65535 bytes. Never accept a truncated set of answers.
-    let answers = Vec.filled<u32>(4096, 0)
-    let n = provide { std.mem.Arena } {
-        let name = std.ffi.CStr.from_str(host) catch { _ => fail Denied {} }
-        Linux.resolve(name, mut answers)
-    }
-    if n <= 0 { fail Denied {} }
-    choose_v4(answers[..n.to_u64()])?
+    choose_v4(Resolver.addresses("$host.")?)?
 }
 
 @derive(std.Json, std.Eq)
@@ -115,32 +107,11 @@ priv fn uplink(address: str) -> str needs { std.sys.Process, std.sys.Fs } fails 
     dev.clone()
 }
 
-priv fn upstream(line: str) -> i32 needs { Linux, std.sys.Process, std.sys.Fs } fails { Denied } {
+priv fn upstream(line: str) -> i32 needs { Resolver, Dial, std.sys.Net, std.sys.Process, std.sys.Fs } fails { Denied } {
     let host = destination(line)?
     let ip = resolve_v4(host)?
     let dev = uplink(ip.text())?
-    provide { std.mem.Arena } {
-        let name = std.ffi.CStr.from_str(dev) catch { _ => fail Denied {} }
-        let fd = Linux.dial(ip.bits(), name)
-        if fd < 0 { fail Denied {} }
-        fd
-    }
-}
-
-// One process per connection. Only the worker sees the untrusted request.
-fn serve_connect() needs { Linux, std.sys.Process, std.sys.Fs } {
-    let bytes = Vec.filled<u8>(8192, 0)
-    let n = Linux.request(mut bytes)
-    if n > 0 {
-        if (try std.text.from_utf8_slice(bytes[0..n.to_u64()])) is .Ok(line) {
-            if (try upstream(line)) is .Ok(fd) {
-                Linux.tunnel(fd)
-                close_fd(fd)
-                return
-            }
-        }
-    }
-    Linux.reject()
+    dial(ip, dev)?
 }
 
 test "CONNECT authority requires a qualified name and port 443" {
@@ -164,7 +135,7 @@ test "reject private and mixed IPv4 responses and pin the first public answer" {
     assert (try choose_v4([first, local])).is_err()
     assert (try choose_v4([local, first])).is_err()
     assert choose_v4([first, second])?.text() == "1.1.1.1"
-    provide { Linux } {
+    provide { TestResolver } {
         for addr in ["127.1", "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1",
             "169.254.1.1", "172.31.0.1", "192.0.0.8", "192.0.2.1", "192.168.1.1",
             "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.1.1.1", "255.255.255.255"] {
@@ -183,7 +154,7 @@ priv layer RouteTimeout: std.sys.Process needs { std.sys.Process } {
 }
 
 test "a route timeout denies the request before dialing" {
-    provide { std.sys.Process.Test, std.sys.MemFs, Linux } {
+    provide { std.sys.Process.Test, std.sys.MemFs, TestResolver, TestDial(true), std.sys.Net.Live } {
         provide { RouteTimeout } {
             assert (try upstream("CONNECT 1.1.1.1:443 HTTP/1.1")).is_err()
         }

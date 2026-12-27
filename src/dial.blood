@@ -1,0 +1,125 @@
+namespace cove
+
+// Blood 0.0.23's DNS helper counts the trailing dot against its 253 byte
+// limit. Use libc's IPv4-only query so even a full-length name is absolute.
+priv extern service AddressInfo {
+    fn lookup(name: std.ffi.CStr, port: std.ffi.CStr, hints: std.sys.CAddrInfo,
+        mut result: Option<std.ffi.Ptr<std.sys.CAddrInfo>>) -> i32 = "getaddrinfo"
+    fn release(head: std.ffi.Ptr<std.sys.CAddrInfo>) = "freeaddrinfo"
+}
+
+priv service Resolver {
+    fn addresses(name: str) -> Vec<u32> fails { Denied }
+}
+
+priv layer SystemResolver: Resolver needs { AddressInfo, std.Unsafe } {
+    fn addresses(name: str) -> Vec<u32> fails { Denied } {
+        let hints = std.sys.CAddrInfo {
+            flags: 0, family: std.os.AF_INET, socktype: std.os.SOCK_STREAM, protocol: 0,
+            addrlen: 0, pad: 0, ptr_24: 0, ptr_32: 0, next: 0,
+        }
+        let result: Option<std.ffi.Ptr<std.sys.CAddrInfo>> = .None
+        provide { std.mem.Arena } {
+            let host = std.ffi.CStr.from_str(name) catch { _ => fail Denied {} }
+            if AddressInfo.lookup(host, c"443", hints, mut result) != 0 { fail Denied {} }
+        }
+        let .Some(head) = result else { fail Denied {} }
+        defer AddressInfo.release(head)
+        let answers: Vec<u32> = []
+        // On Linux glibc ai_addr is the pointer at offset 24. Borrow
+        // only while the result list is live; copy out the IPv4 bytes.
+        let ptr = head
+        loop {
+            let entry = ptr.read()
+            if entry.family != std.os.AF_INET || entry.addrlen < std.sys.SOCKADDR_IN_LEN ||
+                entry.ptr_24 == 0 || answers.len() >= 4096 { fail Denied {} }
+            let bytes = std.ffi.Ptr.from_raw<[u8; 16]>(entry.ptr_24).read()
+            answers.push(std.bytes.load_u32_be(bytes, std.sys.SIN_ADDR_OFF))
+            if entry.next == 0 { break }
+            ptr = std.ffi.Ptr.from_raw<std.sys.CAddrInfo>(entry.next)
+        }
+        answers
+    }
+}
+
+priv const SO_BINDTODEVICE: i32 = 25
+priv const SO_SNDTIMEO: i32 = 21
+
+priv extern service SocketOptions {
+    fn device(fd: i32, level: i32, option: i32, name: std.ffi.CStr, length: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+    fn timeout(fd: i32, level: i32, option: i32, value: std.os.SockValue, length: u32) -> i32 fails { std.os.Errno } = "setsockopt"
+}
+
+priv service Dial {
+    fn bind_device(fd: std.os.Fd, dev: str) fails { Denied }
+    fn connect(fd: std.os.Fd, dst: std.sys.SocketAddr) fails { Denied }
+}
+
+priv layer SystemDial: Dial needs { std.sys.Net, SocketOptions } {
+    fn bind_device(fd: std.os.Fd, dev: str) fails { Denied } {
+        let raw = fd.borrow().raw_fd()
+        provide { std.mem.Arena } {
+            let name = std.ffi.CStr.from_str(dev) catch { _ => fail Denied {} }
+            let _ = SocketOptions.device(raw, std.os.SOL_SOCKET, SO_BINDTODEVICE, name,
+                dev.len().to_u32() + 1) catch { _ => fail Denied {} }
+            // Linux x86-64 timeval: 10 seconds, 0 microseconds.
+            let tv = std.os.SockValue { bytes: [0; 128] }
+            tv.put_u64_le(0, 10)
+            let _ = SocketOptions.timeout(raw, std.os.SOL_SOCKET, SO_SNDTIMEO, tv, 16) catch { _ => fail Denied {} }
+        }
+    }
+    fn connect(fd: std.os.Fd, dst: std.sys.SocketAddr) fails { Denied } {
+        std.sys.Net.connect_fd(fd, dst) catch { _ => fail Denied {} }
+    }
+}
+
+priv fn dial(ip: std.sys.Ipv4Addr, dev: str) -> i32 needs { std.sys.Net, Dial } fails { Denied } {
+    let fd = std.sys.Net.socket(.V4, .Stream) catch { _ => fail Denied {} }
+    errdefer std.sys.Net.close_quiet(move fd)
+    Dial.bind_device(fd, dev)?
+    Dial.connect(fd, std.sys.SocketAddr.v4(ip, 443))?
+    std.os.into_raw(move fd)
+}
+
+priv layer TestDial(deny: bool): Dial {
+    fn bind_device(_fd: std.os.Fd, dev: str) fails { Denied } {
+        assert dev == "en0"
+        if deny { fail Denied {} }
+    }
+    fn connect(_fd: std.os.Fd, dst: std.sys.SocketAddr) fails { Denied } {
+        assert !deny
+        assert dst.text() == "1.2.3.4:443"
+    }
+}
+
+test "dial never connects after interface binding fails" {
+    let ip = std.sys.Ipv4Addr.parse("1.2.3.4")?
+    provide { std.sys.Net.Live, Linux } {
+        provide { TestDial(true) } { assert (try dial(ip, "en0")).is_err() }
+        provide { TestDial(false) } { close_fd(dial(ip, "en0")?) }
+    }
+}
+
+priv layer TestResolver: Resolver {
+    fn addresses(name: str) -> Vec<u32> fails { Denied } {
+        assert name.len() == 254 && name.ends_with(".")
+        [0x01020304]
+    }
+}
+
+test "maximum length names use absolute lookups" {
+    provide { TestResolver } {
+        let label = std.text.repeat("a", 63)
+        let host = "$label.$label.$label.${std.text.repeat("a", 61)}"
+        assert resolve_v4(host)?.text() == "1.2.3.4"
+    }
+}
+
+test "libc address list preserves IPv4 byte order" {
+    provide { AddressInfo, std.Unsafe } {
+        provide { SystemResolver } {
+            let answers = Resolver.addresses("1.2.3.4")?
+            assert choose_v4(answers)?.text() == "1.2.3.4"
+        }
+    }
+}

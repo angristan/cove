@@ -24,7 +24,7 @@ priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs }
 }
 
 priv fn tool_paths(state: str, name: str) -> Vec<str>
-    needs { Linux, std.sys.Fs, std.sys.ProcSys, std.sys.Env }
+    needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Env }
     fails { Failure, std.sys.IoError, std.Malformed } {
     let nixpkgs = config("NIXPKGS")
     let package_file = config("PACKAGE")
@@ -68,7 +68,7 @@ priv fn tool_paths(state: str, name: str) -> Vec<str>
 }
 
 fn mount_tools(mut cmd: Vec<str>, state: str, names: Vec<str>, proxy: bool)
-    needs { Linux, std.sys.Fs, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+    needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Env } fails { Failure } {
     let bins: Vec<str> = []
     let paths = try {
         let all = std.sys.Fs.read_text(config("BASE"))?.lines()

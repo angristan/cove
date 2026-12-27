@@ -75,7 +75,8 @@ fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { 
 
 // Bind relative to the private state directory so long state paths fit in
 // sockaddr_un. The launcher owns the only writer on the control pipe.
-fn serve_proxy() needs { Linux, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
+fn serve_proxy()
+        needs { Linux, Socket, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
         fails { Failure, std.sys.IoError } {
     let _term = std.sys.ProcSys.signal(std.os.SIGTERM, std.os.SIG_IGN)
     let _int = std.sys.ProcSys.signal(std.os.SIGINT, std.os.SIG_IGN)
@@ -89,5 +90,77 @@ fn serve_proxy() needs { Linux, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.C
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     std.sys.Stdio.write_out("$path\n")?
-    if Linux.serve(listener.borrow().raw_fd()) != 0 { fail Failure { message: "proxy listener failed" } }
+    serve(listener)?
+}
+
+// Poll the launcher's control pipe, the listener and one pidfd per worker.
+// A negative pollfd is an empty slot. The kernel skips it automatically.
+priv const CONNECTIONS: u64 = 32
+priv const EMPTY: std.os.PollFd = std.os.PollFd { fd: -1, events: 0, revents: 0 }
+
+priv fn terminate(pid: i32) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
+    let _status = try wait(pid)
+}
+
+priv fn worker(client: std.os.Fd) -> (i32, i32) needs { Linux, std.sys.ProcSys } fails { Failure } {
+    let pid = spawn(Child {
+        args: ["/proc/self/exe", "__connect", "${Linux.pid()}"],
+        input: client.borrow().raw_fd(), output: -1,
+    })?
+    errdefer terminate(pid)
+    let fd = Linux.pidfd_open(pid, 0) catch { _ => fail Failure { message: "cannot watch proxy worker" } }
+    (pid, fd)
+}
+
+priv fn serve(listener: std.os.Fd)
+        needs { Linux, std.sys.ProcSys, std.sys.Unix, std.sys.Net, Socket }
+        fails { Failure, std.sys.IoError } {
+    // Keep an exited worker's PID reserved until waitpid.
+    if std.sys.ProcSys.signal(std.os.SIGCHLD, std.os.SIG_DFL) == std.u64.MAX {
+        fail Failure { message: "cannot reset SIGCHLD" }
+    }
+    let fds = Vec.filled<std.os.PollFd>(CONNECTIONS + 2, EMPTY)
+    let pids = Vec.filled<i32>(fds.len(), 0)
+    fds[0] = readable(0)
+    fds[1] = readable(listener.borrow().raw_fd())
+    defer {
+        for i in 2..fds.len() {
+            if fds[i].fd >= 0 {
+                terminate(pids[i])
+                close_fd(fds[i].fd)
+            }
+        }
+    }
+    loop {
+        let _ = Socket.poll(mut fds, -1) catch {
+            e => {
+                if e.code == std.os.EINTR { continue }
+                fail Failure { message: "proxy poll (errno ${e.code})" }
+            }
+        }
+        if fds[0].revents != 0 { return }
+        let slot: u64 = 0
+        for i in 2..fds.len() {
+            if fds[i].revents != 0 {
+                let _status = try wait(pids[i])
+                close_fd(fds[i].fd)
+                fds[i] = EMPTY
+            }
+            if fds[i].fd < 0 { slot = i }
+        }
+        if fds[1].revents == 0 { continue }
+        let client = std.sys.Unix.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ECONNABORTED || code == std.os.EINTR => continue
+            e => fail e
+        }
+        defer std.sys.Net.close_quiet(move client)
+        if slot == 0 { continue }
+        if (try worker(client)) is .Ok(pair) {
+            let (pid, fd) = pair
+            pids[slot] = pid
+            fds[slot] = readable(fd)
+        }
+    }
 }

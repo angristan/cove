@@ -1,0 +1,88 @@
+namespace cove
+
+// Linux/glibc constants for the x86-64 target.
+priv const F_GETFD: i32 = 1
+priv const CLOSE_RANGE_CLOEXEC: i32 = 4
+priv const PR_SET_PDEATHSIG: i32 = 1
+priv const O_NOFOLLOW: i32 = 0o400000
+
+priv extern service Linux {
+    fn close_range(first: u32, last: u32, flags: i32) -> i32 fails { std.os.Errno } = "close_range"
+    fn prctl(op: i32, ...arg: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn uid() -> u32 = "getuid"
+    fn pid() -> i32 = "getpid"
+    fn parent() -> i32 = "getppid"
+    fn umask(mask: u32) -> u32 = "umask"
+    fn close(fd: i32) -> i32 = "close"
+    fn read(fd: i32, mut buffer: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn setns(fd: i32, flags: i32) -> i32 fails { std.os.Errno } = "setns"
+    fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn getgid() -> u32 = "getgid"
+    fn fcntl(fd: i32, cmd: i32, ...mut lock: Flock) -> i32 fails { std.os.Errno } = "fcntl"
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn ioctl(fd: i32, cmd: u64, ...mut iface: IfReq) -> i32 fails { std.os.Errno } = "ioctl"
+    fn capset(header: CapHeader, data: CapData) -> i32 fails { std.os.Errno } = "capset"
+
+    fn landlock_abi(nr: i64, ...null_ptr: u64, size: u64, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn create_ruleset(nr: i64, ...attr: Ruleset, size: u64, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn add_path(nr: i64, ...fd: i32, kind: u32, rule: PathBeneath, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn add_port(nr: i64, ...fd: i32, kind: u32, rule: NetPort, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+    fn restrict_self(nr: i64, ...fd: i32, flags: u32) -> i64 fails { std.os.Errno } = "syscall"
+}
+
+// Keep private descriptors above stdio even when a caller closed a stream.
+fn prepare() needs { Linux, std.os.Libc } fails { Failure } {
+    try {
+        for i in 0..3 {
+            let fd = i.to_i32()
+            if (try std.os.Libc.fcntl(fd, F_GETFD, 0)) is .Err(e) {
+                if e.code != std.os.EBADF || std.os.Libc.open("/dev/null", std.os.O_RDWR, 0)? != fd {
+                    fail Failure { message: "cannot restore standard descriptors" }
+                }
+            }
+        }
+        let _ = Linux.close_range(3, std.u32.MAX, CLOSE_RANGE_CLOEXEC)?
+    } catch {
+        std.os.Errno { .. } => fail Failure { message: "cannot protect inherited descriptors" }
+        _ => ?
+    }
+}
+
+// Recheck the parent after arming the signal in case it exited during spawn.
+fn watch_parent(pid: str) needs { Linux } fails { Failure } {
+    if (try Linux.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64(), 0, 0, 0)).is_err() || pid != "${Linux.parent()}" {
+        fail Failure { message: "launcher exited during startup" }
+    }
+}
+
+fn close_fd(fd: i32) needs { Linux } {
+    let _rc = Linux.close(fd)
+}
+
+priv fn acquire(path: str, op: i32) -> i32 needs { Linux, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let flags = std.os.O_CREAT | std.os.O_RDWR | std.os.O_CLOEXEC | O_NOFOLLOW
+    let fd = std.os.Libc.open(path, flags, 0o600)?
+    errdefer close_fd(fd)
+    // Bubblewrap may report exit just before PID 1 closes --sync-fd.
+    let retries: u32 = 0
+    loop {
+        if (try std.os.Libc.flock(fd, op)) is .Err(e) {
+            if e.code == std.os.EINTR { continue }
+            if e.code != std.os.EAGAIN || retries >= 10 { fail e }
+            std.sys.Clock.sleep(std.time.Duration { ns: 1000000 })
+            retries += 1
+            continue
+        }
+        return fd
+    }
+}
+
+fn lock_file(path: str, op: i32) -> i32 needs { Linux, std.os.Libc, std.sys.Clock } fails { Failure } {
+    acquire(path, op) catch {
+        e => {
+            if e.code == std.os.EAGAIN { fail Failure { message: "sandbox cache busy" } }
+            fail Failure { message: "cannot lock $path (errno ${e.code})" }
+        }
+    }
+}

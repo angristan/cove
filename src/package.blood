@@ -2,8 +2,11 @@ Package {
     name: "cove"
     entry: "cove.main"
     ffi: Ffi {
-        symbols: ["cove_*", "getuid", "getpid", "getppid", "close", "read", "umask",
-            "policy_*", "pidfd_open", "setns", "unshare", "getgid"]
-        linux: Link { c_sources: ["linux.c", "policy.c", "proxy.c"] }
+        symbols: [
+            "getuid", "getgid", "getpid", "getppid", "close", "read", "umask",
+            "close_range", "prctl", "pidfd_open", "setns", "unshare", "fcntl",
+            "ioctl", "socket", "capset", "syscall", "poll", "send",
+            "recv", "getaddrinfo", "freeaddrinfo", "setsockopt",
+        ]
     }
 }
