@@ -120,6 +120,7 @@ for an empty, temporary cache. Neither flag affects project files or Nix tools.
 ```sh
 cove cache info           # Show package cache size and location
 cove cache clean          # Empty the shared package cache
+cove gc --dry-run         # Preview which Nix tools a 30-day cutoff would release
 cove gc --older-than 30d  # Release Nix tools idle for over 30 days
 ```
 

@@ -3,7 +3,7 @@ namespace cove
 test "maintenance requires an explicit action and a positive age in days" {
     assert maintenance(["cache", "info"])? is .Info
     assert maintenance(["cache", "clean"])? is .Clean
-    assert maintenance(["gc", "--older-than", "30d"])? is .Gc { age_ns } && age_ns == 30 * DAY_NS
+    assert maintenance(["gc", "--older-than", "30d"])? is .Gc { age_ns, dry_run: false } && age_ns == 30 * DAY_NS
     for value in ["", "d", "0d", "30", "1w", "-1d", "+1d", "1.5d", "1 d", "999999999999999999999999d"] {
         assert (try maintenance(["gc", "--older-than", value.clone()])).is_err()
     }
@@ -11,6 +11,19 @@ test "maintenance requires an explicit action and a positive age in days" {
     for args in invalid {
         assert (try maintenance(args)).is_err()
     }
+}
+
+test "only a preview may omit the GC threshold" {
+    assert maintenance(["gc", "--dry-run"])? is .Gc { age_ns, dry_run: true } && age_ns == 30 * DAY_NS
+    let valid: Vec<Vec<str>> = [["gc", "--dry-run", "--older-than", "7d"], ["gc", "--older-than", "7d", "--dry-run"]]
+    for args in valid {
+        assert maintenance(args)? is .Gc { age_ns, dry_run: true } && age_ns == 7 * DAY_NS
+    }
+    let invalid: Vec<Vec<str>> = [
+        ["gc", "--dry-run", "--dry-run"], ["gc", "--dry-run", "--older-than"], ["gc", "--older-than", "1d", "--dry"],
+        ["gc", "--dry-run", "--older-than", "0d"], ["gc", "--dry-run", "--older-than", "1d", "--dry-run"],
+    ]
+    for args in invalid { assert (try maintenance(args)).is_err() }
 }
 
 test "only collect tools strictly older than the cutoff" {

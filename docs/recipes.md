@@ -162,6 +162,21 @@ using `cache info` or `cache clean`. Both refuse an incomplete layout.
 
 ### Release unused Nix tools
 
+Preview the candidates first:
+
+```sh
+cove gc --dry-run
+cove gc --older-than 7d --dry-run
+```
+
+The preview defaults to 30 days. It shows each eligible toolchain’s path
+and last recorded request in UTC. For an interrupted build with no manifest,
+it shows the root link’s modification time instead. The preview leaves roots
+and timestamps intact. A later collection checks eligibility again, so a tool
+you’ve started using in the meantime stays available.
+
+To release tools, specify the age explicitly:
+
 ```sh
 cove gc --older-than 30d
 ```

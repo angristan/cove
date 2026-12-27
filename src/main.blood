@@ -185,7 +185,7 @@ priv fn launch() -> u8
         let action = maintenance(args)?
         let state = state_dir(.None)?
         match action {
-            .Gc { age_ns } => collect_tools(state, age_ns)?,
+            .Gc { age_ns, dry_run } => collect_tools(state, age_ns, dry_run)?,
             .Info => manage_cache(state, false)?,
             .Clean => manage_cache(state, true)?,
         }

@@ -107,6 +107,7 @@ priv fn maintenance(s: Suite)
     let cli = Options { short: true }
     let clean: Vec<str> = ["cache", "clean"]
     let gc: Vec<str> = ["gc", "--older-than", "30d"]
+    let preview: Vec<str> = ["gc", "--dry-run"]
     let version: Vec<str> = ["--packages", "nodejs", "--", "node", "-v"]
 
     std.sys.write_text("${s.work}/keep", "workspace")?
@@ -147,6 +148,7 @@ priv fn maintenance(s: Suite)
         }
         // Backdate only paths, after the launch has recorded its use.
         backdate(paths, 31)?
+        check(expect(s, preview, cli)?.contains("eligible: 0."), "preview included an active tool")?
         let _ = expect(s, gc, cli)?
         check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target &&
             std.sys.Fs.read_link("$root-bin")? == target, "GC removed active tools (--no-cache=$disposable)")?
@@ -169,7 +171,14 @@ priv fn maintenance(s: Suite)
     check(text("${s.work}/keep")? == "workspace", "cache clean followed a workspace link")?
     check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target &&
         std.sys.Fs.read_link("$root-bin")? == target, "cache clean removed tools")?
-    let _ = expect(s, gc, cli)?
+    let last = std.sys.Fs.stat(paths)?.modified
+    let plan = expect(s, preview, cli)?
+    check(plan.contains("eligible: 1.") && plan.contains("$dir\tlast requested ${std.time.format_rfc3339(last)}") &&
+        !plan.contains(unrelated) && plan.lines().len() == 2, "wrong GC preview: $plan")?
+    check(expect(s, ["gc", "--older-than", "32d", "--dry-run"], cli)?.contains("eligible: 0."), "preview ignored age")?
+    check(text(paths)? == manifest && std.sys.Fs.stat(paths)?.modified == last &&
+        std.sys.Fs.read_link(root)? == target && std.sys.Fs.read_link("$root-bin")? == target, "preview changed state")?
+    check(expect(s, gc, cli)?.contains("released: 1."), "GC disagreed with preview")?
     for path in [root.clone(), "$root-bin", paths.clone()] {
         check(!std.sys.Fs.exists(path)?, "GC left stale $path")?
     }
@@ -177,6 +186,8 @@ priv fn maintenance(s: Suite)
     let _ = expect(s, gc, cli)?
     check(std.sys.Fs.exists("$root-bin")?, "GC removed a recent unpublished root")?
     backdate("$root-bin", 31)?
+    check(expect(s, preview, cli)?.contains("$root-bin\tno manifest; link modified") &&
+        std.sys.Fs.exists("$root-bin")?, "preview misreported an unpublished root")?
     let _ = expect(s, gc, cli)?
     check(!std.sys.Fs.exists("$root-bin")?, "GC left a stale unpublished root")?
     check(text("$unrelated/paths")? == manifest && std.sys.Fs.read_link("$unrelated/root")? == target &&
