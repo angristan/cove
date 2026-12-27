@@ -4,23 +4,37 @@
 
 <h1 align="center">Cove</h1>
 
-Cove runs builds, tests and development servers in a fresh Linux sandbox.
-Each command gets **your working directory**, the tools you request from
-Nix and a temporary home. The command runs **offline by default**.
+Cove runs builds, tests and development servers in a Linux sandbox.
+It uses **Nix** to get the tools, **Bubblewrap** to isolate each command
+and **Landlock** to restrict file and network access.
 
 ```sh
 cove --packages bun -- bun test
-cove --packages nodejs,pnpm -- pnpm test
-cove --packages go -- go test ./...
 ```
 
-List the tools after `--packages` and the command after `--`. You can switch
-toolchains without building an image, running a Cove daemon or adding a
-Nix file to your project.
+## How it works
 
-Nix on the host may download or build missing tools **before** the sandbox
-starts. The examples above assume your project dependencies are already
-available.
+In this example, `--packages bun` selects the tool. The command after `--`
+runs offline by default, with a writable project and a fresh home directory.
+
+1. **[Nix](https://nixos.org/manual/nix/stable/introduction)** is a package
+   manager. On the host, it fetches or builds Bun and its
+   libraries from a [pinned version of nixpkgs](flake.lock). This can use
+   the network even when the tests run offline. Cove saves the paths so
+   later runs can reuse the same files without invoking Nix.
+2. **[Bubblewrap](https://github.com/containers/bubblewrap)** is a sandboxing
+   tool. It uses Linux namespaces to give Bun its own
+   view of the filesystem, processes and network. Cove uses it to mount
+   your project at `/workspace`, make Bun and its libraries read-only and
+   give the tests a fresh home directory.
+3. **[Landlock](https://docs.kernel.org/userspace-api/landlock.html)** is a
+   security feature built into the Linux kernel. Before
+   starting Bun, Cove uses it to limit where the tests can write files
+   and which network connections they can open. By default, even a TCP
+   connection to `localhost` is blocked. Child processes inherit the rules.
+
+When the tests finish, Cove returns their exit code and discards the
+temporary home and `/tmp`. Changes to your project remain on disk.
 
 ## What crosses the boundary?
 
@@ -43,9 +57,12 @@ host kernel and sets no resource quotas. Use a VM for untrusted code.
 
 ## Try it
 
-Run as a regular user on **x86-64 Linux** with unprivileged user namespaces,
-OverlayFS and **Landlock ABI 10 or later**. Enable `nix-command` and `flakes`
-in Nix. The pinned Blood compiler requires an x86-64-v3 CPU.
+You need **Nix** with `nix-command` and `flakes` enabled. The Cove package
+includes Bubblewrap. Your kernel must support **Landlock ABI 10 or later**,
+unprivileged user namespaces and OverlayFS.
+
+Run as a regular user on x86-64 Linux. The pinned Blood compiler requires
+an x86-64-v3 CPU.
 
 ```sh
 nix shell github:angristan/cove
@@ -61,26 +78,21 @@ cat result.txt
 # /workspace
 ```
 
-## How it works
-
-1. **Find the tools.** The first time you request Bun, Cove asks Nix for
-   Bun and its libraries from a [pinned revision of nixpkgs](flake.lock).
-   Cove saves the list of Nix store paths so later runs can reuse the same
-   files across projects without invoking Nix.
-2. **Set up the sandbox.** [Bubblewrap](https://github.com/containers/bubblewrap)
-   creates Linux namespaces, clears the host environment and mounts the
-   project and tools. Cove sets a new `PATH` with the requested tools,
-   Bash and [basic utilities](nix/runtime.nix).
-3. **Run the command.** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
-   restricts filesystem and socket access for the command and its children.
-   Cove returns the command’s exit code and discards the temporary home
-   and `/tmp`.
-
 ## Dependencies and caches
 
-`--packages nodejs,pnpm` puts Node.js and pnpm on the sandbox’s `PATH`.
-You still run [`pnpm install`](docs/recipes.md#downloads) to populate
-`node_modules`. That directory stays in your project for the next run.
+Choose tools for each command with `--packages`. You can switch toolchains
+without building an image, running a Cove daemon or adding a Nix file to
+your project:
+
+```sh
+cove --packages nodejs,pnpm -- pnpm test
+cove --packages go -- go test ./...
+```
+
+Cove adds the requested tools to the sandbox’s `PATH` alongside Bash and
+[basic utilities](nix/runtime.nix). Your package manager handles project
+dependencies. For example, run [`pnpm install`](docs/recipes.md#downloads)
+before `pnpm test`. The resulting `node_modules` stays in your project.
 
 Cove mounts a [shared package cache](docs/recipes.md#reuse-a-cache) at
 `/cache`. By default, each command can read cached data, but its own cache
