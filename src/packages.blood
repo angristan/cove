@@ -23,6 +23,10 @@ priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.C
         _ => ?
     }
     let paths = text.lines()
+    // Record the request even if the root needs repair. If Nix recreates
+    // the link and the launcher is killed before publishing a new manifest,
+    // the recovered root must not inherit an expired timestamp.
+    record_use("$dir/paths")?
     if paths.is_empty() { return .None }
 
     // Nix names non-default output links root-bin, root-dev, etc.
@@ -33,7 +37,6 @@ priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.C
         let target = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => continue }
         if target != paths[0] { continue }
         if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(link))).is_ok() {
-            record_use("$dir/paths")?
             return .Some(move paths)
         }
     }

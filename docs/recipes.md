@@ -157,6 +157,9 @@ If a destination already contains files, Cove stops and reports both paths.
 Move the destination aside and retry. Keep the copy until you’ve checked
 the restored cache.
 
+Run a cached command such as `cove -- true` to finish migration before
+using `cache info` or `cache clean`. Both refuse an incomplete layout.
+
 ### Release unused Nix tools
 
 ```sh

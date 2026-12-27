@@ -56,6 +56,9 @@ priv fn provisioning(s: Suite)
         }
         let inode = std.sys.Fs.stat_fd(lock)?.inode
         let _ = expect(s, version, Options { seconds: 10 })?
+        let target = std.sys.Fs.read_link(root)?
+        backdate("$dir/paths", 31)?
+        let expired = std.sys.Fs.stat("$dir/paths")?.modified
         std.sys.Fs.remove(root)?
         let cold = start(s, version)?
         defer std.sys.IoChild.abort(move cold)
@@ -73,11 +76,19 @@ priv fn provisioning(s: Suite)
             std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
         }
         check(queued, "cold launch did not queue on the provisioning lock")?
-        backdate("$dir/paths", 31)?
-        let _ = expect(s, ["gc", "--older-than", "30d"], Options { short: true })?
-        check(std.sys.Fs.exists("$dir/paths")?, "GC raced queued provisioning")?
+        check(std.sys.Fs.stat("$dir/paths")?.modified > expired, "repair inherited an expired timestamp")?
+        let package_lock = std.sys.Fs.open("$dir/lock", .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move package_lock)
+        let busy = try std.sys.Fs.lock(package_lock, .ExclusiveNonBlocking)
+        check(busy is .Err(std.sys.IoError { kind: .WouldBlock, .. }), "queued tool is available to GC")?
         stop(mut cold, std.sys.SIGKILL)?
         check(!std.sys.Fs.exists(root)?, "queued launch recreated a GC root")?
+        // Simulate the disk state left by cancellation just after Nix
+        // recreates the link but before Cove replaces the old manifest.
+        std.sys.Fs.symlink(target, root)?
+        let _ = expect(s, ["gc", "--older-than", "30d"], Options { short: true })?
+        check(std.sys.Fs.exists(root)?, "GC removed a newly repaired root")?
+        std.sys.Fs.remove(root)?
     }
     let _ = run(s, version)?
     let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
@@ -115,6 +126,14 @@ priv fn maintenance(s: Suite)
     let _ = expect(s, gc, cli)?
     check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target, "GC removed fresh tools")?
     std.sys.Fs.symlink(target, "$root-bin")?
+    std.sys.Fs.symlink(s.work, "$root-local")?
+    backdate("$root-local", 31)?
+    let unrelated = "${s.state}/tools/other/project/data"
+    std.sys.Fs.make_dir_all(unrelated)?
+    std.sys.write_text("$unrelated/lock", "")?
+    std.sys.write_text("$unrelated/paths", manifest)?
+    std.sys.Fs.symlink(target, "$unrelated/root")?
+    backdate("$unrelated/paths", 31)?
     for disposable in [false, true] {
         let args: Vec<str> = ["--packages", "nodejs"]
         if disposable { args.push("--no-cache") }
@@ -160,6 +179,8 @@ priv fn maintenance(s: Suite)
     backdate("$root-bin", 31)?
     let _ = expect(s, gc, cli)?
     check(!std.sys.Fs.exists("$root-bin")?, "GC left a stale unpublished root")?
+    check(text("$unrelated/paths")? == manifest && std.sys.Fs.read_link("$unrelated/root")? == target &&
+        std.sys.Fs.read_link("$root-local")? == s.work, "GC altered unrelated state")?
     check(run(s, version)? == before && std.sys.Fs.read_link(root)? == target && text(paths)? == manifest,
         "Node was not reprovisioned after GC")?
     std.sys.Stdio.write_out("ok: cache info, exclusive cleanup, active and stale tools, reprovisioning\n")?

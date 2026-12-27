@@ -21,6 +21,11 @@ priv fn cache_upgrade(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Std
     std.sys.write_text("${old.state}/shared.tmp/bun/marker", "staged")?
     std.sys.write_text("$base/other", "untouched")?
 
+    for action in ["info", "clean"] {
+        let _ = expect(old, ["cache", action.clone()], Options { short: true, code: 125, error: "migrate" })?
+    }
+    check(text("$base/other")? == "untouched" && text("$shared/npm/marker")? == "saved",
+        "maintenance modified a legacy cache")?
     let _ = run(old, ["--no-cache", "--", "test", "!", "-e", "/cache/other"])?
     check(std.sys.Fs.exists("$shared/go")?, "disposable run migrated shared state")?
     std.sys.Fs.symlink(s.other, "$base/npm")?

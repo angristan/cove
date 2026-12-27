@@ -4,6 +4,22 @@ priv fn older_than(modified: i64, now: i64, age: i64) -> bool {
     now >= std.i64.MIN + age && modified < now - age
 }
 
+// Nix store basenames start with a 32-character Nix base32 digest.
+priv fn store_name(name: str) -> bool {
+    if name.len() < 34 || name.byte(32) != '-' { return false }
+    for i in 0..32 {
+        if !std.text.is_ascii_alnum(name.byte(i)) || !"0123456789abcdfghijklmnpqrsvwxyz".contains(name[i..i + 1]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn store_target(path: str) -> bool {
+    let name = std.path.file_name(path) catch { NotFound {} => return false }
+    store_name(name) && path == "/nix/store/$name"
+}
+
 priv fn collect_tool(dir: str, now: i64, age: i64) -> bool
         needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     // Keep the lock inode in place: a waiting launcher may already have it open.
@@ -18,29 +34,40 @@ priv fn collect_tool(dir: str, now: i64, age: i64) -> bool
         _ => ?
     }
     let manifest = "$dir/paths"
-    let published = std.sys.Fs.exists(manifest)?
-    if published {
+    let expected = ""
+    if std.sys.Fs.exists(manifest)? {
         let meta = std.sys.Fs.stat(manifest)?
         if !(meta.kind is .File) || !older_than(meta.modified.ns, now, age) { return false }
+        let text = std.sys.Fs.read_text(manifest) catch {
+            std.Malformed {} => return false
+            _ => ?
+        }
+        let lines = text.lines()
+        if lines.is_empty() || !store_target(lines[0]) { return false }
+        expected = lines[0].clone()
     }
-    // Remove links before the manifest so an interrupted sweep is retryable.
+    // Only unlink Nix outputs belonging to this manifest. Leave an
+    // unrecognized directory or a manifest without a matching root alone.
     let released = false
     for entry in std.sys.Fs.list(dir)? {
         if !(entry.kind is .Symlink) || !root_name(entry.name) { continue }
         let link = "$dir/${entry.name}"
-        // A cancelled first build can leave an out-link before paths exists.
-        if !published && !older_than(std.sys.Fs.stat(link)?.modified.ns, now, age) { continue }
+        let target = std.sys.Fs.read_link(link)?
+        if expected.is_empty() {
+            // A cancelled build can leave an out-link before paths exists.
+            if !store_target(target) || !older_than(std.sys.Fs.stat(link)?.modified.ns, now, age) { continue }
+        } else if target != expected { continue }
         std.sys.Fs.remove(link)?
         released = true
     }
-    if published { std.sys.Fs.remove(manifest)? }
+    if released && !expected.is_empty() { std.sys.Fs.remove(manifest)? }
     released
 }
 
 priv fn directories(parent: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let dirs: Vec<str> = []
     for entry in std.sys.Fs.list(parent)? {
-        if entry.kind is .Dir { dirs.push("$parent/${entry.name}") }
+        if entry.kind is .Dir { dirs.push(entry.name.clone()) }
     }
     dirs
 }
@@ -54,9 +81,12 @@ priv fn collect_tools(state: str, age: i64)
         if !(std.sys.Fs.stat(tools)?.kind is .Dir) { fail Failure { message: "expected a directory: $tools" } }
         check_mounts(tools)?
         for pin in directories(tools)? {
-            for recipe in directories(pin)? {
-                for dir in directories(recipe)? {
-                    if collect_tool(dir, now, age)? { count += 1 }
+            if !store_name(pin) { continue }
+            for recipe in directories("$tools/$pin")? {
+                if !store_name(recipe) || !recipe.ends_with("-package.nix") { continue }
+                let base = "$tools/$pin/$recipe"
+                for name in directories(base)? {
+                    if collect_tool("$base/$name", now, age)? { count += 1 }
                 }
             }
         }

@@ -10,7 +10,12 @@ priv fn manage_cache(state: str, clean: bool)
         needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys }
         fails { Failure, std.sys.IoError } {
     let cache = "$state/cache"
-    if !std.sys.Fs.exists(cache)? {
+    let exists = std.sys.Fs.exists(cache)?
+    if (exists || std.sys.Fs.exists("$state/shared")? || std.sys.Fs.exists("$state/shared.tmp")?) &&
+            !cache_directory(state, "shared/.unified")? {
+        fail Failure { message: "unrecognized cache layout; run a cached command first to migrate it" }
+    }
+    if !exists {
         std.sys.Stdio.write_out("0\t$cache\n")?
         return
     }
@@ -23,9 +28,6 @@ priv fn manage_cache(state: str, clean: bool)
     if !clean {
         cache_helper(lock, ["$bin/du", "-shx", "--", cache])?
         return
-    }
-    if !cache_directory(state, "shared/.unified")? {
-        fail Failure { message: "unrecognized cache layout; run a cached command first" }
     }
     // Only directories need write permission. Files may be hard-linked
     // into a workspace. Fix unsearchable directories before descending
