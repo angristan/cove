@@ -3,8 +3,33 @@ namespace cove
 test "pass through command words after the separator" {
     let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
     assert opts.network is .Proxy
+    assert !opts.cache_write
     assert opts.packages == ["nodejs", "pnpm"]
     assert opts.command == ["printf", "", "--group", "a b"]
+}
+
+test "preserve dotted package paths and top-level aliases" {
+    let opts = parse(["--packages", "git,haskellPackages.cabal-install,llvmPackages_19.clang-tools",
+        "--packages", "a.b.c++,pnpm,playwright-browsers", "--", "true"])?
+    assert opts.packages == ["git", "haskellPackages.cabal-install", "llvmPackages_19.clang-tools",
+        "a.b.c++", "pnpm", "playwright-browsers"]
+}
+
+test "validate every package path segment and the total length" {
+    let longest = "a.${std.text.repeat("b", 94)}"
+    assert (try parse(["--packages", longest.clone(), "--", "true"])).is_ok()
+    for name in [
+        "${longest}b", "", ".", ".a", "a.", "a..b", "a.-b", "a._b", "a.+b",
+        "/bin/sh", "a.b/c", "a. b", "a.b;true", "a.\"b\"", r"a.${b}",
+    ] {
+        assert (try parse(["--packages", name.clone(), "--", "true"])).is_err()
+    }
+}
+
+test "dots remain invalid in both kinds of group name" {
+    for flag in ["--group", "--browser-group"] {
+        assert (try parse([flag.clone(), "a.b", "--", "true"])).is_err()
+    }
 }
 
 test "reject ambiguous policy and path components" {

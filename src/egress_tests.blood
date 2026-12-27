@@ -5,13 +5,36 @@ test "CONNECT authority requires a qualified name and port 443" {
     let label = std.text.repeat("a", 63)
     let longest = "$label.$label.$label.${std.text.repeat("a", 61)}"
     assert destination("CONNECT $longest:443 HTTP/1.1")? == longest
+    assert destination("CONNECT $longest.:443 HTTP/1.1")? == longest
     assert (try destination("CONNECT ${longest}a:443 HTTP/1.1")).is_err()
+    assert (try destination("CONNECT ${longest}a.:443 HTTP/1.1")).is_err()
     for line in [
         "GET example.org:443 HTTP/1.1", "CONNECT example.org:80 HTTP/1.1",
         "CONNECT localhost:443 HTTP/1.0", "CONNECT host.LOCAL.:443 HTTP/1.1",
-        "CONNECT foo.ts.net:443 HTTP/1.1", "CONNECT a..b:443 HTTP/1.0",
+        "CONNECT example.org..:443 HTTP/1.1", "CONNECT a..b:443 HTTP/1.0",
         "CONNECT a.b:443 HTTP/1.1 extra", "CONNECT user@example.org:443 HTTP/1.1",
     ] { assert (try destination(line)).is_err() }
+}
+
+priv layer TsNetResolver(answer: u32): Resolver {
+    fn addresses(name: str) -> Vec<u32> fails { Denied } {
+        assert name == "foo.ts.net."
+        [answer]
+    }
+}
+
+test "ts.net names require a public IPv4 answer" {
+    let host = destination("CONNECT foo.ts.net:443 HTTP/1.1")?
+    let public_ip = std.sys.Ipv4Addr.parse("1.1.1.1")?.bits()
+    provide { TsNetResolver(public_ip) } {
+        assert resolve_v4(host)?.text() == "1.1.1.1"
+    }
+    for addr in ["100.64.0.1", "10.1.2.3"] {
+        let ip = std.sys.Ipv4Addr.parse(addr)?.bits()
+        provide { TsNetResolver(ip) } {
+            assert (try resolve_v4(host)).is_err()
+        }
+    }
 }
 
 test "reject private and mixed IPv4 responses and pin the first public answer" {

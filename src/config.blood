@@ -1,6 +1,6 @@
 namespace cove
 
-// Nix substitutes trusted store paths at build time.
+// Nix substitutes trusted paths at build time.
 priv fn config(key: str) -> str {
     if key == "ETC" { return "@ETC@" }
     if key == "BASE" { return "@BASE@" }
@@ -8,6 +8,7 @@ priv fn config(key: str) -> str {
     if key == "BASH_BIN" { return "@BASH_BIN@" }
     if key == "BROWSER_FONTS" { return "@BROWSER_FONTS@" }
     if key == "LOADER" { return "@LOADER@" }
+    if key == "INTERPRETER" { return "@INTERPRETER@" }
     if key == "ENV_BIN" { return "@ENV_BIN@" }
     if key == "CERT" { return "@CERT@" }
     if key == "IP" { return "@IP@" }

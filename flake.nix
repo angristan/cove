@@ -3,12 +3,24 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
-  outputs = { self, nixpkgs, ... }: {
-    packages.x86_64-linux.default = import ./. { inherit nixpkgs; };
-    packages.x86_64-linux.smoke = import ./. {
-      inherit nixpkgs;
-      smoke = true;
+  outputs =
+    { self, nixpkgs, ... }:
+    let
+      eachSystem = nixpkgs.lib.genAttrs [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+    in
+    {
+      packages = eachSystem (system: {
+        default = import ./. { inherit nixpkgs system; };
+        smoke = import ./. {
+          inherit nixpkgs system;
+          smoke = true;
+        };
+      });
+      checks = eachSystem (system: {
+        inherit (self.packages.${system}) smoke;
+      });
     };
-    checks.x86_64-linux.smoke = self.packages.x86_64-linux.smoke;
-  };
 }

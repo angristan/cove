@@ -10,8 +10,8 @@ priv fn destination(line: str) -> str fails { Denied } {
     if words.len() != 3 || words[0] != "CONNECT" ||
         (words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0") { fail Denied {} }
     let raw = words[1].strip_suffix(":443") catch { NotFound {} => fail Denied {} }
-    if raw.len() > 253 { fail Denied {} }
     let name = std.text.ascii_lower_str(raw.strip_suffix(".") ?? raw)
+    if name.len() > 253 { fail Denied {} }
     let labels = name.split(".")
     if labels.len() < 2 { fail Denied {} }
     for part in labels {
@@ -22,7 +22,7 @@ priv fn destination(line: str) -> str fails { Denied } {
             if !std.text.is_ascii_alnum(part.byte(i)) && part.byte(i) != '-' { fail Denied {} }
         }
     }
-    for suffix in [".localhost", ".local", ".internal", ".lan", ".home", ".arpa", ".ts.net"] {
+    for suffix in [".localhost", ".local", ".internal", ".lan", ".home", ".arpa"] {
         if name.ends_with(suffix) { fail Denied {} }
     }
     name

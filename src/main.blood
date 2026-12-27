@@ -20,16 +20,26 @@ priv fn private_dir(path: str) needs { Linux, std.os.Libc, std.sys.Fs } fails { 
     }
 }
 
+priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
+    // An invalid override must never select the shared default cache.
+    if std.sys.Env.var_bytes("SANDBOX_STATE") is .Some(raw) {
+        return raw.to_str() catch {
+            std.Malformed { .. } => fail Failure { message: "expected a UTF-8 SANDBOX_STATE path" }
+        }
+    }
+    if std.sys.Env.var_bytes("XDG_STATE_HOME") is .Some(raw) {
+        let base = raw.to_str() catch {
+            std.Malformed { .. } => fail Failure { message: "expected a UTF-8 XDG_STATE_HOME path" }
+        }
+        if base.starts_with("/") { return std.path.join(base, "cove") }
+    }
+    "$home/.local/state/cove"
+}
+
 priv fn state_dir(work: str) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
     let .Some(dir) = std.sys.Env.var("HOME") else { fail Failure { message: "missing HOME" } }
     let home = std.sys.Fs.resolve(dir)?
-    // An invalid override must never select the shared default cache.
-    let state = match std.sys.Env.var_bytes("SANDBOX_STATE") {
-        .Some(raw) => raw.to_str() catch {
-            std.Malformed { .. } => fail Failure { message: "expected a UTF-8 SANDBOX_STATE path" }
-        },
-        .None => "$home/.local/state/cove",
-    }
+    let state = state_path(home)?
     if Linux.uid() == 0 || !state.starts_with("/") || within(home, work) {
         fail Failure { message: "use a dedicated project directory and separate absolute state path as a regular user" }
     }
@@ -56,14 +66,14 @@ priv fn workspace(mut cmd: Vec<str>) needs { std.sys.Fs } fails { Failure, std.s
     }
 }
 
-priv fn environment(mut cmd: Vec<str>) {
+priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
     setting(mut cmd, "HOME", "/home/dev")
     setting(mut cmd, "USER", "dev")
     setting(mut cmd, "LOGNAME", "dev")
     setting(mut cmd, "SHELL", "/bin/bash")
     setting(mut cmd, "LANG", "C.UTF-8")
     setting(mut cmd, "TMPDIR", "/tmp")
-    setting(mut cmd, "TERM", "xterm-256color")
+    if std.sys.Env.var("TERM") is .Some(term) { setting(mut cmd, "TERM", term) }
     setting(mut cmd, "SSL_CERT_FILE", config("CERT"))
     setting(mut cmd, "XDG_CACHE_HOME", "/cache/xdg")
     setting(mut cmd, "npm_config_cache", "/cache/npm")
@@ -85,7 +95,7 @@ priv fn run(move opt: Options, move exe: str) -> u8
         "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
         "--dir", "/home/dev", "--symlink", config("BASH_BIN"), "/bin/bash",
         "--symlink", "bash", "/bin/sh", "--symlink", config("ENV_BIN"), "/usr/bin/env",
-        "--symlink", config("LOADER"), "/lib64/ld-linux-x86-64.so.2",
+        "--symlink", config("LOADER"), config("INTERPRETER"),
         "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
     mount_tools(mut cmd, state, packages, network is .Proxy)?
@@ -97,11 +107,10 @@ priv fn run(move opt: Options, move exe: str) -> u8
     environment(mut cmd)
     let cache = "$state/cache"
     private_dir(cache)?
-    let write = cache_write || network is .Proxy
-    let mode: std.os.FlockMode = if write { .ExclusiveNonBlocking } else { .SharedNonBlocking }
+    let mode: std.os.FlockMode = if cache_write { .ExclusiveNonBlocking } else { .SharedNonBlocking }
     let lock = lock_file("$state/cache.lock", mode)?
     defer std.os.close_quiet(move lock)
-    if write {
+    if cache_write {
         cmd.append_move(["--bind", cache, "/cache"])
     } else {
         cmd.append_move(["--overlay-src", cache, "--tmp-overlay", "/cache"])

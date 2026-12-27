@@ -86,7 +86,7 @@ priv fn dial(ip: std.sys.Ipv4Addr, dev: str) -> std.os.Fd needs { std.sys.Net, D
             let name = std.ffi.CStr.from_str(dev)?
             Dial.device(raw, std.os.SOL_SOCKET, SO_BINDTODEVICE, name, name.len().to_u32() + 1)?
         }
-        // Linux x86-64 timeval: 10 seconds, 0 microseconds.
+        // Linux 64-bit timeval: 10 seconds, 0 microseconds.
         let tv = std.os.SockValue { bytes: [0; 128] }
         tv.put_u64_le(0, 10)
         Dial.timeout(raw, std.os.SOL_SOCKET, SO_SNDTIMEO, tv, 16)?

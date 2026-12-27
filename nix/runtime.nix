@@ -1,7 +1,7 @@
-{ nixpkgs }:
+{ nixpkgs, system }:
 let
   pkgs = import nixpkgs {
-    system = "x86_64-linux";
+    inherit system;
     config = { };
     overlays = [ ];
   };
@@ -34,13 +34,19 @@ in
     # Headless Chromium needs the same fontconfig file as the full browser.
     BROWSER_FONTS = pkgs.makeFontsConf { fontDirectories = [ ]; };
     LOADER = pkgs.stdenv.cc.bintools.dynamicLinker;
+    INTERPRETER =
+      if pkgs.stdenv.hostPlatform.isAarch64 then
+        "/lib/ld-linux-aarch64.so.1"
+      else
+        "/lib64/ld-linux-x86-64.so.2";
     ENV_BIN = "${pkgs.coreutils}/bin/env";
     CERT = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     IP = "${pkgs.iproute2}/bin/ip";
     BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
     NIX_BIN = "${pkgs.nix}/bin";
     NIXPKGS = nixpkgs.outPath;
-    PACKAGE = ./package.nix;
+    # Include the target system in the recipe used to key tool manifests.
+    PACKAGE = pkgs.replaceVars ./package.nix { inherit system; };
     SOCAT = "${pkgs.socat}/bin/socat";
     RELAY = pkgs.writeClosure [ pkgs.socat ];
   };

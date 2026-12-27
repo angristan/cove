@@ -83,9 +83,10 @@ cove -- bash -c 'pwd; echo "$HOME"'
 # /home/dev
 ```
 
-Run as a regular user on x86-64 Linux with [Nix](https://nixos.org/download/)
+Run as a regular user on Linux with [Nix](https://nixos.org/download/)
 (`nix-command` and `flakes`), unprivileged user namespaces, OverlayFS and
-Landlock ABI 10+. Building Cove requires an x86-64-v3 CPU.
+Landlock ABI 10+. Cove builds for x86-64 and ARM64 (experimental).
+See the [CPU requirements](docs/development.md).
 
 ## Internet access
 
@@ -101,9 +102,9 @@ blocked. The proxy allows connections to public IPv4 addresses on port 443
 through a default gateway on the host. Wi-Fi, Ethernet and virtual
 interfaces work without specifying a device name.
 
-**Uploads are possible**, and changes to the shared package cache persist.
-Check the [network requirements and pnpm example](docs/recipes.md#downloads)
-before installing dependencies.
+**Uploads are possible.** Check the project and shared cache for secrets.
+Cache changes are temporary unless you add `--cache-write`. See the
+[pnpm install example](docs/recipes.md#downloads).
 
 ## Guides
 

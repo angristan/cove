@@ -3,6 +3,7 @@ namespace smoke
 priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let _ = run(s, ["--cache-write", "--", "bash", "-ec", "echo base >/cache/marker"])?
     let _ = run(s, ["--", "bash", "-ec", "echo private >/cache/marker"])?
+    let _ = run(s, ["--network", "--", "bash", "-ec", "test $(cat /cache/marker) = base; echo online >/cache/marker"])?
     let marker = expect(s, ["--", "cat", "/cache/marker"], Options { cwd: s.other.clone() })?
     check(marker == "base\n", "a disposable overlay changed the shared cache")?
     std.sys.write_text("${s.work}/package.json", r#"{"private":true,"dependencies":{"fixture":"1.0.0"}}"#)?
@@ -40,10 +41,16 @@ priv fn loader(s: Suite) needs { std.sys.Process } fails { Failure, std.sys.IoEr
         test ! -e ~/.cargo
         test -z "${PLAYWRIGHT_BROWSERS_PATH-}${FONTCONFIG_FILE-}"
     "#])?
-    let _ = expect(s, ["--packages", "patchelf", "--", "bash", "-ec", r#"
+    let _ = expect(s, ["--packages", "patchelf,llvmPackages.clang", "--", "bash", "-ec", r#"
+        clang --version >/dev/null
+        case "$(uname -m)" in
+            x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
+            aarch64) loader=/lib/ld-linux-aarch64.so.1 ;;
+            *) exit 1 ;;
+        esac
         cp "$(type -P true)" ./true
         chmod u+w true
-        patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 ./true
+        patchelf --set-interpreter "$loader" ./true
     "#], Options { seconds: 600 })?
     let _ = run(s, ["--", "./true"])?
 }

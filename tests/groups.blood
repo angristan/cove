@@ -28,6 +28,8 @@ priv fn groups(s: Suite)
     client(s, GROUP, "one", here, "one")?
     client(s, GROUP, "two", here, "two")?
     client(s, GROUP, "one", other, "isolated")?
+    let _ = expect(s, ["--network", "--", "./fixture", "--fixture", "proxy"], other)?
+    let _ = expect(s, ["--network", "--cache-write", "--", "true"], Options { code: 125, error: "cache busy" })?
     let _ = expect(s, ["--cache-write", "--", "true"], Options { code: 125 })?
     stop(mut two, std.os.SIGTERM)?
     client(s, GROUP, "one", here, "one")?
@@ -63,16 +65,22 @@ priv fn cancellation(s: Suite)
     let current = run(s, [GROUP, "live", "--", "readlink", "/proc/self/ns/net"])?
     check(current == net, "group changed when the creator exited")?
     stop(mut member, std.sys.SIGKILL)?
-    for flag in ["--network", "--cache-write"] {
-        let writer = start(s, [flag.clone(), "--", "bash", "-ec", r#"
-            echo saved >/cache/before
-            if [[ -n ${HTTPS_PROXY-} ]]; then
+    for mode in ["online", "offline"] {
+        let args: Vec<str> = ["--cache-write"]
+        if mode == "online" { args.push("--network") }
+        args.append_move(["--", "bash", "-ec", r#"
+            echo "$1" >/cache/before
+            if [[ $1 == online ]]; then
+                test "$HTTPS_PROXY" = http://127.0.0.1:3128
                 exec 8<>/dev/tcp/127.0.0.1/3128
                 printf 'CONNECT ' >&8
+            else
+                test -z "${HTTPS_PROXY-}"
             fi
             echo ready
             read -r -t 30 || :
-        "#])?
+        "#, "_", mode.clone()])
+        let writer = start(s, args)?
         defer std.sys.IoChild.abort(move writer)
         check(ready(mut writer, 5)? == "ready\n", "cache writer did not start")?
         let _ = expect(s, ["--", "true"], Options { code: 125 })?
@@ -81,7 +89,7 @@ priv fn cancellation(s: Suite)
             check(!entry.name.starts_with("proxy-"), "proxy directory survived cancellation")?
         }
         let saved = run(s, ["--cache-write", "--", "cat", "/cache/before"])?
-        check(saved == "saved\n", "cache write lost on cancellation")?
+        check(saved == "$mode\n", "cache write lost on cancellation")?
     }
     std.sys.Stdio.write_out("ok: group continuity, cache writer and proxy cancellation\n")?
 }

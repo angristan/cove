@@ -1,10 +1,9 @@
 namespace cove
 
-// Linux/glibc constants for the x86-64 target.
+// Linux/glibc constants shared by x86-64 and ARM64.
 priv const F_GETFD: i32 = 1
 priv const CLOSE_RANGE_CLOEXEC: i32 = 4
 priv const PR_SET_PDEATHSIG: i32 = 1
-priv const O_NOFOLLOW: i32 = 0o400000
 
 priv extern service Linux {
     fn close_range(first: u32, last: u32, flags: i32) -> i32 fails { std.os.Errno } = "close_range"
@@ -55,7 +54,7 @@ priv fn watch_parent(pid: str) needs { Linux } fails { Failure } {
 }
 
 priv fn acquire(path: str, mode: std.os.FlockMode) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    let flags = std.os.O_CREAT | std.os.O_RDWR | O_NOFOLLOW
+    let flags = std.os.O_CREAT | std.os.O_RDWR | std.os.o_nofollow()
     let fd = std.os.open(path, flags, 0o600)?
     errdefer std.os.close_quiet(move fd)
     // Bubblewrap may report exit just before PID 1 closes --sync-fd.

@@ -3,10 +3,12 @@
   nixpkgs ? (
     builtins.fetchTree (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked
   ),
+  # Preserve the original default for pure imports without a system argument.
+  system ? builtins.currentSystem or "x86_64-linux",
   smoke ? false,
 }:
 let
-  inherit (import ./nix/runtime.nix { inherit nixpkgs; }) pkgs runtime;
+  inherit (import ./nix/runtime.nix { inherit nixpkgs system; }) pkgs runtime;
   name = if smoke then "cove-smoke" else "cove";
   sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
@@ -30,7 +32,10 @@ let
   };
 in
 assert blood.version == "0.0.23";
-assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+assert builtins.elem system [
+  "x86_64-linux"
+  "aarch64-linux"
+];
 pkgs.runCommand name
   {
     meta.mainProgram = name;

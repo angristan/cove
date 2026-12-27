@@ -10,9 +10,9 @@ cove   --packages bun   --   bun test
 
 ## 1. Find the tools on the host
 
-Cove looks for a manifest keyed by the nixpkgs revision, the package selection
-recipe and the name `bun`. The manifest lists the paths in the Nix store that
-Bun needs to run. Nix calls that set the *runtime closure*.
+Cove looks for a manifest keyed by the nixpkgs revision, the platform-specific
+package selection recipe and the name `bun`. The manifest lists the paths
+in the Nix store that Bun needs to run. Nix calls that set the *runtime closure*.
 
 On a cache miss, the launcher asks Nix to build the package’s binary output.
 Nix can reuse a local result, fetch it from a binary cache or build it locally.
@@ -37,14 +37,15 @@ Nix binaries use to find their libraries.
 | --- | --- | --- |
 | `/workspace` | The current host directory, mounted read-write | Every file change, even if the command fails |
 | `/home/dev`, `/tmp` | Fresh temporary filesystems | Nothing |
-| `/cache` | A writable overlay on a persistent cache | Only writes made with `--cache-write` or `--network` |
+| `/cache` | A temporary overlay by default, or the shared cache with `--cache-write` | Only writes made with `--cache-write` |
 | `/nix/store` | The base tools, requested packages and their dependencies | Managed on the host by Nix |
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
 
 Bash, coreutils, grep, sed, awk, findutils, diffutils, tar, gzip and CA
 certificates form the [base environment](../nix/runtime.nix). Cove also
-provides `/bin/sh`, `/usr/bin/env` and the conventional x86-64 glibc loader.
-It adds the requested tools’ `bin` directories to `PATH` in the order listed.
+provides `/bin/sh`, `/usr/bin/env` and the conventional glibc loader path
+for the host architecture. It preserves `TERM` when set and adds the
+requested tools’ `bin` directories to `PATH` in the order listed.
 
 Cove masks the top-level `.git` entry so the command can’t use it to update
 the host’s index. Nested repositories, ignored files, hard links and build

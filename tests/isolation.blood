@@ -13,7 +13,33 @@ priv fn state_boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process } fails {
     check(!std.sys.Fs.exists("${s.other}/.local")?, "invalid state fell back to HOME")?
     std.sys.Fs.create_dir("${s.root}/home")?
     let _ = expect(s, ok, Options {
-        shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home"; exec "$@""#, short: true,
+        shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home" XDG_STATE_HOME="$PWD/state"$'\xff'; exec "$@""#,
+        code: 125, error: "UTF-8 XDG_STATE_HOME",
+    })?
+    let term = expect(s, ["--", "printenv", "TERM"], Options {
+        shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home" XDG_STATE_HOME="${PWD%/*}/xdg" TERM=dumb; exec "$@""#,
+    })?
+    check(term == "dumb\n", "lost host terminal type")?
+    check(std.sys.Fs.stat("${s.root}/xdg/cove/cache")?.kind is .Dir, "missing XDG cache")?
+    check(!std.sys.Fs.exists("${s.root}/home/.local")?, "XDG state ignored")?
+    let lock = "${s.root}/xdg/cove/cache.lock"
+    std.sys.Fs.remove(lock)?
+    std.sys.Fs.symlink("${s.root}/unexpected", lock)?
+    let _ = expect(s, ok, Options {
+        shell: r#"unset SANDBOX_STATE; export XDG_STATE_HOME="${PWD%/*}/xdg"; exec "$@""#,
+        code: 125, error: "cannot lock",
+    })?
+    check(!std.sys.Fs.exists("${s.root}/unexpected")?, "followed a cache lock symlink")?
+    let _ = expect(s, ok, Options {
+        shell: r#"export XDG_STATE_HOME="$PWD"; exec "$@""#,
+    })?
+    let _ = expect(s, ok, Options {
+        shell: r#"unset SANDBOX_STATE; export XDG_STATE_HOME="$PWD"; exec "$@""#,
+        code: 125, error: "overlaps",
+    })?
+    check(!std.sys.Fs.exists("${s.work}/cove")?, "created XDG state in the workspace")?
+    let _ = expect(s, ok, Options {
+        shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home" XDG_STATE_HOME=relative; exec "$@""#, short: true,
     })?
     check(std.sys.Fs.stat("${s.root}/home/.local/state/cove/cache")?.kind is .Dir, "missing default cache")?
     std.sys.Fs.symlink(s.other, "${s.work}/alias")?

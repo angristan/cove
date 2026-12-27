@@ -24,17 +24,19 @@ priv fn usage() -> str {
     std.text.join([
         "cove [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write] -- COMMAND [ARG...]",
         "Mount the current directory read-write at /workspace with a disposable HOME.",
-        "--packages       Add tools from pinned nixpkgs. Host Nix may fetch or build tools even offline.",
+        "--packages       Select pinned nixpkgs attributes by dotted path. Host Nix may fetch or build tools even offline.",
         "--group          Share private loopback with live jobs in this directory and group.",
         "--browser-group  Share a separate private group where Chromium reports online without internet.",
-        "--network        Allow public HTTPS CONNECT and persistent sandbox cache writes.",
-        "--cache-write    Persist cache changes even offline. Otherwise writes are temporary.",
+        "--network        Enable the HTTPS CONNECT proxy for public destinations.",
+        "--cache-write    Lock the cache exclusively to persist changes. Otherwise writes are temporary.",
         "Only run trusted commands; review workspace and shared cache data before networking.",
     ], "\n")
 }
 
+priv const MAX_NAME_LEN: u64 = 96
+
 priv fn label(value: str) fails { Failure } {
-    if value.is_empty() || value.len() > 96 { fail Failure { message: "invalid package or group name" } }
+    if value.is_empty() || value.len() > MAX_NAME_LEN { fail Failure { message: "invalid package or group name" } }
     for i in 0..value.len() {
         let c = value.byte(i)
         if std.text.is_ascii_alnum(c) { continue }
@@ -67,7 +69,8 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
         } else if flag == "--packages" && i < args.len() {
             let names = args[i].split(",")
             for name in move names {
-                label(name)?
+                if name.len() > MAX_NAME_LEN { fail Failure { message: "package name too long" } }
+                for part in name.split(".") { label(part)? }
                 opt.packages.push(move name)
             }
             i += 1

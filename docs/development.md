@@ -1,7 +1,10 @@
 # Build and test Cove
 
-Use a regular account on x86-64 Linux. The pinned Blood compiler requires
-an x86-64-v3 CPU. Enable `nix-command` and `flakes` in Nix. The integration
+Use a regular account on Linux. The [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.23#readme)
+requires x86-64-v3 or an ARM64 CPU such as Graviton2 or the Raspberry Pi 5’s
+Cortex-A76. ARM64 support is experimental.
+
+Enable `nix-command` and `flakes` in Nix. The integration
 suite also needs Bash, a kernel with Landlock ABI 10 or later, unprivileged
 user namespaces, OverlayFS and dummy network interfaces.
 
@@ -46,7 +49,7 @@ downloads and offline installs. Cove provisions Node.js and pnpm inside
 the sandbox.
 
 Host Nix may download missing packages. The optional suite also provisions
-Jekyll, Cargo, patchelf and Playwright browsers, which can require large
+Jekyll, Cargo, Clang, patchelf and Playwright browsers, which can require large
 downloads. It runs a temporary Playwright spec to check visible text and
 `navigator.onLine` in Chromium:
 

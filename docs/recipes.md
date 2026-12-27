@@ -38,11 +38,13 @@ If the example fails, check the [requirements](../README.md#try-it) and
 ```sh
 cove --packages nodejs,pnpm -- pnpm test
 cove --packages go -- go test ./...
+cove --packages llvmPackages.clang -- clang --version
 cove --packages gcc -- bash -ec 'gcc -O2 hello.c -o /tmp/hello && /tmp/hello'
 ```
 
-Repeat `--packages` on each invocation. Names are top-level nixpkgs
-attributes. The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
+Repeat `--packages` on each invocation. Use a nixpkgs attribute name or
+a dotted path such as `llvmPackages.clang`.
+The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
 `playwright-browsers` to specific outputs. It accepts neither Nix expressions
 nor arbitrary flake URLs.
 
@@ -57,10 +59,15 @@ populate `node_modules` in the project. For a reviewed project with a
 lockfile, split installation from testing:
 
 ```sh
-cove --network --packages nodejs,pnpm -- \
+cove --network --cache-write --packages nodejs,pnpm -- \
   pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 cove --packages nodejs,pnpm -- pnpm test
 ```
+
+`--network` enables the proxy. `--cache-write` saves downloaded packages
+for future installs. Omit `--cache-write` if a development server is running
+with the same state directory. The installed `node_modules` stays in the project
+either way.
 
 **Check the whole worktree and cache before enabling the proxy.** The tunnel
 allows uploads to public IPv4 destinations on port 443. Clients must honor
@@ -80,10 +87,10 @@ apply to `--network`. Nix uses the host’s network to provision tools.
 
 ## Reuse a cache
 
-A normal run sees the shared cache with a disposable writable layer. Two test
-runs can use it at the same time without changing each other’s cache contents.
-To populate the underlying cache, use `--network` or, for offline work,
-`--cache-write`. Both require exclusive access.
+By default, each command gets a disposable writable layer over the shared
+cache. This also applies to `--network`, so downloads can run alongside
+tests and servers. Use `--cache-write` to update the shared cache online or
+offline. The writer needs exclusive access until it exits.
 
 This example demonstrates the difference without downloading anything:
 
@@ -117,7 +124,11 @@ that need to share a network group.
 export SANDBOX_STATE="$HOME/.local/state/cove-project-a"
 ```
 
-The default is `~/.local/state/cove`. `cache/` holds package-manager data.
+Without `SANDBOX_STATE`, Cove uses `$XDG_STATE_HOME/cove` if `XDG_STATE_HOME`
+is an absolute path. Otherwise it uses `~/.local/state/cove`. Changing the
+state directory leaves existing caches and roots in their original location.
+
+`cache/` holds package-manager data.
 `tools/` holds manifests and Nix garbage collection roots. When no launchers
 use the state directory, you can remove obsolete pin directories under
 `tools/` to release their roots. Nix can then collect unused store paths.
