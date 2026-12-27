@@ -5,49 +5,50 @@
 <h1 align="center">Cove</h1>
 
 Cove runs builds, tests and development servers in a Linux sandbox.
-It uses **Nix** to get the tools, **Bubblewrap** to isolate each command
-and **Landlock** to restrict file and network access.
+**Nix** supplies the tools. **Bubblewrap** creates the sandbox.
+**Landlock** enforces extra restrictions inside it.
 
 ```sh
 cove --packages bun -- bun test
 ```
 
+`--packages bun` selects the tool. The command after `--` runs in your
+current directory with a fresh home and no network access by default.
+
 ## How it works
 
-In this example, `--packages bun` selects the tool. The command after `--`
-runs offline by default, with a writable project and a fresh home directory.
-
-1. **[Nix](https://nixos.org/manual/nix/stable/introduction)** is a package
-   manager. On the host, it fetches or builds Bun and its
-   libraries from a [pinned version of nixpkgs](flake.lock). This can use
-   the network even when the tests run offline. Cove saves the paths so
-   later runs can reuse the same files without invoking Nix.
-2. **[Bubblewrap](https://github.com/containers/bubblewrap)** is a sandboxing
-   tool. It uses Linux namespaces to give Bun its own view of the filesystem,
-   processes and network. Cove uses it to mount your project at `/workspace`,
-   make Bun and its libraries read-only and provide a fresh home directory.
-3. **[Landlock](https://docs.kernel.org/userspace-api/landlock.html)** is a
-   Linux kernel feature that lets a process give up permissions. Before
-   starting Bun, Cove limits where it can write files and which network
-   connections it can open. Bun and all its child processes inherit those
-   restrictions.
+1. **[Nix](https://nixos.org/manual/nix/stable/introduction) gets Bun.** Nix
+   is a package manager. On the host, it fetches or builds Bun and its
+   libraries from a [pinned version of nixpkgs](flake.lock). This step can
+   use the network. Cove records the paths so later runs can reuse the same
+   files without invoking Nix.
+2. **[Bubblewrap](https://github.com/containers/bubblewrap) builds the sandbox.**
+   This Linux tool gives Bun a separate filesystem view, process tree and
+   network. Cove mounts your project at `/workspace` with read/write access
+   and mounts Bun and its libraries read-only.
+3. **[Landlock](https://docs.kernel.org/userspace-api/landlock.html) restricts Bun.**
+   This Linux kernel feature lets Cove set rules for file and network
+   access before it starts Bun. Every process Bun starts inherits the rules.
 
 When the tests finish, Cove returns their exit code and discards the
 temporary home and `/tmp`. Changes to your project remain on disk.
 
 ### Why both Bubblewrap and Landlock?
 
-Bubblewrap gives the command a private environment. Landlock limits what
-the command can do inside it.
+A build needs to write files in your project. Sharing that directory can
+also give the build a way to talk to a program running on your host.
 
-Take `localhost:8000`. Bubblewrap gives the sandbox its own `localhost`,
-so a test can’t reach a server on the host at that address. With Bubblewrap
-alone, the test could still start a server inside the sandbox and connect
-to it. Cove uses Landlock to block TCP binds and connections by default.
+Suppose a database running on your host creates `db.sock` in your project.
+That’s a Unix socket: a program can connect to the database through that
+path, even with the network turned off.
 
-If your tests need a server, [`--group`](#choose-a-network-mode) allows
-that traffic on a shared, private network. Landlock alone could restrict
-ports, but it couldn’t give the group its own `localhost`.
+- **Bubblewrap** shares the project directory so the build can read source
+  files and write results. That also makes `db.sock` visible.
+- **Landlock** allows the build to write files there while blocking its
+  connection to the host’s socket.
+
+Landlock alone can’t create a private home directory, process tree or
+network. Cove uses Bubblewrap for those.
 
 ## What crosses the boundary?
 
