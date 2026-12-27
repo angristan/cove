@@ -37,7 +37,7 @@ Nix binaries use to find their libraries.
 | --- | --- | --- |
 | `/workspace` | The current host directory, mounted read-write | Every file change, even if the command fails |
 | `/home/dev`, `/tmp` | Fresh temporary filesystems | Nothing |
-| `/cache` | A temporary overlay with selected shared directories by default | [Automatic caches](recipes.md#reuse-a-cache), all writes with `--cache-write`, or none with `--no-cache` |
+| `/cache` | `cache/` in the [host state directory](recipes.md#choose-a-state-directory), mounted read-write | All changes unless you use `--no-cache` |
 | `/nix/store` | The base tools, requested packages and their dependencies | Managed on the host by Nix |
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
 
@@ -54,15 +54,20 @@ changes before running anything from it on the host.
 
 ### How concurrent writes work
 
-Linux [requires the underlying files to stay unchanged](https://docs.kernel.org/filesystems/overlayfs.html#changes-to-underlying-filesystems)
-while an OverlayFS mount is active. Cove holds a shared lock on the base
-cache and mounts each automatically saved directory from a separate location
-on the host. Go, Bun, npm, uv and Cargo coordinate their own writes. Cove mounts
-Cargo’s two package lock files alongside the registry so every Cargo process
-uses the same locks.
+Cove holds a shared lock for the lifetime of each cached command by default.
+All commands using the same state directory see each other’s writes to
+`/cache` immediately, regardless of `--packages` or `--network`. Tools must
+coordinate their own writes.
 
-`--cache-write` takes an exclusive lock and mounts the base cache directly.
-`--no-cache` uses a fresh tmpfs and skips both the shared mounts and lock.
+With `--packages cargo`, Cove links `~/.cargo/registry` to
+`/cache/cargo-registry` and shares Cargo’s `.package-cache` and
+`.package-cache-mutate` lock files across cached runs. Cargo’s configuration,
+credentials and Git checkouts stay in the temporary home.
+
+`--cache-write` takes an exclusive lock on the same cache. Cove briefly
+retries a busy lock before reporting `sandbox cache busy`. On first use,
+concurrent launches wait for one process to finish setting up the cache.
+`--no-cache` skips the lock and uses a private, empty tmpfs at `/cache`.
 
 [Cache mounts](../src/cache.blood) · [Workspace, environment and launch](../src/main.blood)
 
@@ -109,6 +114,7 @@ redirection happen on the host unless you explicitly run a shell inside
 Cove. For example, `cove -- echo hello > file` opens `file` on the host.
 
 Host Nix provisions tools before the sandbox starts. A command with network
-access can send out project files and cache contents. A cache writer can
-influence later commands. Use separate state directories and worktrees for
-unrelated projects, and a VM for code you don’t trust.
+access can send out project files and cache contents, including logs. Any
+command sharing the cache can influence later builds. Use separate state
+directories and worktrees for unrelated projects, and a VM for code you
+don’t trust.

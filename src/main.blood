@@ -100,7 +100,8 @@ priv fn run(move opt: Options, move exe: str) -> u8
     ]
     mount_tools(mut cmd, state, packages, network is .Proxy)?
     // Keep Cargo's config, credentials and bin in the disposable home.
-    if packages.contains("cargo") {
+    let cargo = packages.contains("cargo")
+    if cargo {
         cmd.append_move(["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
     }
     workspace(mut cmd)?
@@ -109,7 +110,7 @@ priv fn run(move opt: Options, move exe: str) -> u8
         cmd.append_move(["--tmpfs", "/cache"])
         return dispatch(move cmd, state, -1, move network, move command)?
     }
-    let lock = mount_cache(mut cmd, state, packages, cache)?
+    let lock = mount_cache(mut cmd, state, cargo, cache)?
     defer std.os.close_quiet(move lock)
     dispatch(move cmd, state, lock.borrow().raw_fd(), move network, move command)?
 }
@@ -179,7 +180,7 @@ priv fn launch() -> u8
         }
         if policy is .Proxy { relay()? }
         landlock(policy)?
-        // Initialize the target in the selected cache view, after confinement.
+        // Initialize the target in the cache, after confinement.
         if std.sys.Fs.exists("/home/dev/.cargo/registry")? {
             std.sys.Fs.make_dir_all("/cache/cargo-registry")?
             if !(std.sys.Fs.stat("/cache/cargo-registry")?.kind is .Dir) {

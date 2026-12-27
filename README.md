@@ -9,7 +9,8 @@ choose on the command line.
 
 When you run `bun test` in your shell, the tests can read `~/.ssh`, inherit
 exported API tokens and reach your local database. With Cove, they get
-your project, a temporary home and a clean environment. They run
+your project, a [shared cache](#caching), a temporary home and a clean
+environment. They run
 **offline by default**. Add [`--network`](#internet-access) for internet access.
 
 ```sh
@@ -35,6 +36,7 @@ Host                            Sandbox created by Bubblewrap
                                 +--------------------------------+
 Nix: Bun and its libraries ----->  /nix/store/...  (read-only)   |
 Your current directory <-------->  /workspace      (read/write)  |
+Shared cache <------------------>  /cache          (read/write)  |
                                 |                                |
                                 |  bun test                      |
                                 |    +-- fresh home and /tmp     |
@@ -84,7 +86,7 @@ cove -- bash -c 'pwd; echo "$HOME"'
 ```
 
 Run as a regular user on Linux with [Nix](https://nixos.org/download/)
-(`nix-command` and `flakes`), unprivileged user namespaces, OverlayFS and
+(`nix-command` and `flakes`), unprivileged user namespaces and
 Landlock ABI 10+. Cove builds for x86-64 and ARM64 (experimental).
 See the [CPU requirements](docs/development.md).
 
@@ -106,13 +108,16 @@ interfaces work without specifying a device name.
 
 ## Caching
 
-Cove automatically reuses Go builds and modules, Bun and npm downloads,
-uv’s cache and Cargo’s registry across trusted projects. Commands can run in
-parallel. For other caches, including pnpm’s store, use `--cache-write`
-to save changes. Use `--no-cache` to start with empty, temporary caches.
-Neither flag affects files in your project or the tools Nix provides.
+By default, commands using the same state directory share one writable
+`/cache`, even with `--network`. Each can read and change the entire cache,
+including pnpm’s store and npm logs. Use [separate state directories](docs/recipes.md#choose-a-state-directory)
+for projects you trust differently.
 
-See [which caches persist](docs/recipes.md#reuse-a-cache) and the
+Commands can run concurrently. Tools must coordinate their own writes. Use
+`--cache-write` for exclusive access during maintenance or `--no-cache`
+for an empty, temporary cache. Neither flag affects project files or Nix tools.
+
+See [cache paths and upgrades](docs/recipes.md#reuse-a-cache) and the
 [pnpm install example](docs/recipes.md#downloads).
 
 ## Guides

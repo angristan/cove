@@ -59,15 +59,13 @@ populate `node_modules` in the project. For a reviewed project with a
 lockfile, split installation from testing:
 
 ```sh
-cove --network --cache-write --packages nodejs,pnpm -- \
+cove --network --packages nodejs,pnpm -- \
   pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 cove --packages nodejs,pnpm -- pnpm test
 ```
 
-`--network` enables the proxy. `--cache-write` saves pnpm’s downloaded packages
-for future installs. Omit `--cache-write` if a development server is running
-with the same state directory. The installed `node_modules` stays in the project
-either way.
+`--network` enables the proxy for the install. pnpm saves downloaded packages
+in `/cache/pnpm` for future installs. `node_modules` stays in the project.
 
 **Check the whole worktree and cache before enabling the proxy.** The tunnel
 allows uploads to public IPv4 destinations on port 443. Clients must honor
@@ -87,47 +85,35 @@ apply to `--network`. Nix uses the host’s network to provision tools.
 
 ## Reuse a cache
 
-Request a tool with `--packages` and Cove shares the following directories
-between commands using the same state directory. Multiple builds can read
-and update these caches at the same time, even while a server is running.
+By default, Cove mounts `cache/` from the host state directory at `/cache`.
+Every command using that state can read and change the entire cache,
+including logs, even across projects and with `--network`. Tools must coordinate
+their own concurrent writes. Use separate state directories for projects
+you trust differently.
 
-| Package | Automatically saved | Path inside Cove |
+Everything under `/cache` persists regardless of `--packages`. Cove sets
+these paths so tools can reuse downloads and builds:
+
+| Setting | What uses it | Path inside Cove |
 | --- | --- | --- |
-| `go` | Modules and compiled packages | `/cache/go`, `/cache/xdg/go-build` |
-| `bun` | Bun’s install cache | `/cache/xdg/.bun/install/cache` |
-| `nodejs` | npm’s content cache | `/cache/npm/_cacache` |
-| `uv` | uv’s cache | `/cache/uv` |
-| `cargo` | Registry index, downloads and sources | `/cache/cargo-registry` |
+| `XDG_CACHE_HOME` | Tools that follow the XDG cache convention | `/cache/xdg` |
+| `GOMODCACHE` | Go modules | `/cache/go` |
+| `npm_config_cache` | npm downloads and logs | `/cache/npm` |
+| `PNPM_CONFIG_STORE_DIR` | pnpm store | `/cache/pnpm` |
+| `UV_CACHE_DIR` | uv | `/cache/uv` |
 
-For example, `cove --packages go -- go test ./...` can reuse compiled
-dependencies from another checkout. Cargo’s `target/` and `node_modules/`
-stay in the project. Cargo’s home configuration, credentials and Git
-checkouts disappear when the command exits.
+Go caches builds in `/cache/xdg/go-build` and Bun caches packages in
+`/cache/xdg/.bun/install/cache`. Tools that cache files in the temporary
+home may need an explicit path under `/cache`.
 
-Choose a cache mode independently of `--network`:
+With `--packages cargo`, Cove also shares the registry at
+`/cache/cargo-registry` and [Cargo’s lock files](how-it-works.md#how-concurrent-writes-work).
+`target/` stays in the project.
 
-- **Default:** Changes to the directories above persist when you request
-  the corresponding tool. Other writes under `/cache` are temporary,
-  including pnpm’s store and npm logs.
-- **`--cache-write`:** Save all writes under `/cache`. This requires
-  exclusive access. Use it for [pnpm installs](#downloads).
-- **`--no-cache`:** Start with an empty `/cache` and discard it on exit.
-  This works even during an exclusive install. It leaves Nix tool reuse
-  and project files unchanged.
-
-Treat shared caches as writable by every command that mounts them. A
-command can change what a later build reads. Use a separate state directory
-for projects you trust differently, and keep it on a local filesystem.
-
-This example demonstrates the difference without downloading anything:
-
-```sh
-cove --cache-write -- bash -ec 'echo saved > /cache/example'
-cove -- bash -ec 'echo temporary > /cache/example; cat /cache/example'
-# temporary
-cove -- cat /cache/example
-# saved
-```
+Use `--cache-write` for [maintenance](#clear-a-shared-cache) or tools that
+need exclusive access. If the cache stays busy, Cove reports `sandbox cache
+busy`. `--no-cache` gives one command an empty, temporary `/cache` even
+while another has exclusive access.
 
 With a `bun.lock` in your project, you can populate Bun’s cache once and
 install the same dependencies in another checkout offline:
@@ -138,21 +124,20 @@ cove --network --packages bun -- bun install --frozen-lockfile --ignore-scripts
 cove --packages bun -- bun install --offline --frozen-lockfile --ignore-scripts
 ```
 
-Cove sets `XDG_CACHE_HOME` to `/cache/xdg`. Tools that write elsewhere
-under the temporary home may need an explicit cache directory.
-
 With a populated, private pnpm cache on the same filesystem as the project,
 you can request reflinks on filesystems such as Btrfs:
 
 ```sh
-cove --cache-write --packages nodejs,pnpm -- \
+cove --packages nodejs,pnpm -- \
   pnpm install --offline --frozen-lockfile --ignore-scripts \
   --ignore-pnpmfile --package-import-method=clone
 ```
 
-For a separate cache, set `SANDBOX_STATE` **on the host** to an absolute,
-private directory outside the project. Set it consistently across terminals
-that need to share a network group.
+### Choose a state directory
+
+For a separate cache, set `SANDBOX_STATE` **on the host** to an absolute
+path outside the project. Use a private directory on a local filesystem.
+Set it consistently across terminals that need to share a network group.
 
 ```sh
 export SANDBOX_STATE="$HOME/.local/state/cove-project-a"
@@ -162,11 +147,15 @@ Without `SANDBOX_STATE`, Cove uses `$XDG_STATE_HOME/cove` if `XDG_STATE_HOME`
 is an absolute path. Otherwise it uses `~/.local/state/cove`. Changing the
 state directory leaves existing caches and roots in their original location.
 
-On the host, `shared/` holds the automatic caches and `cache/` holds the
-rest. On the first cached run after upgrading, Cove moves existing automatic
-caches into `shared/` without copying them. Stop older Cove commands using
-that state directory before upgrading. Use a separate state directory if
-you still need to run an older version.
+**Upgrading?** Stop older Cove commands using this state directory first.
+The first cached run takes an exclusive lock and renames tool directories
+from `shared/` back into `cache/` without copying them. It also recovers
+directories left in `shared.tmp/` by an interrupted migration. Use a separate
+state directory if you still need to run an older version.
+
+If a destination already contains files, Cove stops and reports both paths.
+Move the destination aside and retry. Keep the copy until you’ve checked
+the restored cache.
 
 `tools/` holds manifests and Nix garbage collection roots. When no launchers
 use the state directory, you can remove obsolete pin directories under
@@ -174,17 +163,12 @@ use the state directory, you can remove obsolete pin directories under
 
 ### Clear a shared cache
 
-The automatic cache directories are mount points. `go clean -modcache`
-and `npm cache clean --force` can report `device or resource busy` when
-they try to remove the mount point itself. To clear one cache, stop other
-commands using that state directory and delete its contents instead:
+Stop other commands using the cache, including servers. Tools can remove
+their own directories under `/cache`. Take an exclusive lock while cleaning:
 
 ```sh
-# Go modules (downloaded sources can be read-only)
-cove --cache-write -- bash -ec 'chmod -R u+w /cache/go; find /cache/go -mindepth 1 -delete'
-
-# npm downloads
-cove --cache-write -- find /cache/npm/_cacache -mindepth 1 -delete
+cove --cache-write --packages go -- go clean -modcache
+cove --cache-write --packages nodejs -- npm cache clean --force
 ```
 
 For a single cold build, use `--no-cache` to leave saved data intact.
@@ -234,8 +218,8 @@ independent networks, even with the same name.
 | Symptom | Check |
 | --- | --- |
 | `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Cove won’t silently reduce isolation. |
-| Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces and OverlayFS mounts. Run as a regular user. |
-| `sandbox cache busy` | A writer needs the cache to itself. Stop other commands using that state, including servers, or select a different state directory. |
+| Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces. Run as a regular user. |
+| `sandbox cache busy` | Migration or `--cache-write` needs exclusive access. Stop other commands using the cache, retry later or use `--no-cache` for a temporary cache. |
 | `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |
 | `could not provision pinned Nix package` | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |
 | A client cannot reach a server | Match the directory, state, group flag and name. The host browser cannot reach a private group directly. |

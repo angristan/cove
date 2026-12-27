@@ -3,7 +3,7 @@ namespace cove
 test "pass through command words after the separator" {
     let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
     assert opts.network is .Proxy
-    assert opts.cache is .Auto
+    assert opts.cache is .Shared
     assert opts.packages == ["nodejs", "pnpm"]
     assert opts.command == ["printf", "", "--group", "a b"]
 }
@@ -42,7 +42,7 @@ test "reject ambiguous policy and path components" {
 test "group kind and cache mode are independent" {
     let normal = parse(["--group", "app", "--", "true"])?
     assert normal.network is .Group { name, kind: .Loopback } && name == "app"
-    assert normal.cache is .Auto
+    assert normal.cache is .Shared
     let browser = parse(["--cache-write", "--browser-group", "app", "--", "true"])?
     assert browser.network is .Group { name, kind: .Browser } && name == "app"
     assert browser.cache is .Exclusive

@@ -43,5 +43,7 @@ priv fn go_cache(s: Suite)
             "unexpected Go build trace (--no-cache=$disposable): $trace")?
     }
     stop(mut reader, std.os.SIGTERM)?
-    std.sys.Stdio.write_out("ok: concurrent Go cache reuse across workspaces and disposable builds\n")?
+    let _ = run(s, ["--cache-write", "--packages", "go", "--", "go", "clean", "-modcache"])?
+    let _ = run(s, ["--", "test", "!", "-e", "/cache/go/shared"])?
+    std.sys.Stdio.write_out("ok: concurrent Go cache reuse, disposable builds and module cleanup\n")?
 }

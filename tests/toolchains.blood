@@ -1,18 +1,31 @@
 namespace smoke
 
-priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
-    let _ = run(s, ["--cache-write", "--", "bash", "-ec", "echo base >/cache/marker"])?
-    let _ = run(s, ["--", "bash", "-ec", "echo private >/cache/marker"])?
-    let _ = run(s, ["--network", "--", "bash", "-ec", "test $(cat /cache/marker) = base; echo online >/cache/marker"])?
-    let marker = expect(s, ["--", "cat", "/cache/marker"], Options { cwd: s.other.clone() })?
-    check(marker == "base\n", "a disposable overlay changed the shared cache")?
+priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let writer = start(s, ["--", "bash", "-ec", r#"
+        mkdir -p "$XDG_CACHE_HOME/example"
+        echo saved >"$XDG_CACHE_HOME/example/value"
+        echo ready
+        read -r
+        cat /cache/marker
+    "#])?
+    defer std.sys.IoChild.abort(move writer)
+    check(ready(mut writer, 5)? == "ready\n", "shared cache writer did not start")?
+    let _ = expect(s, ["--network", "--", "bash", "-ec", r#"
+        test "$(cat "$XDG_CACHE_HOME/example/value")" = saved
+        echo online >/cache/marker
+    "#], Options { cwd: s.other.clone() })?
+    writer.write_all(b"go\n")?
+    check(finish(mut writer, [], Options {})? == "online\n", "concurrent writes not visible")?
+    let _ = run(s, ["--no-cache", "--", "bash", "-ec", "test ! -e /cache/marker; echo private >/cache/marker"])?
+    let marker = run(s, ["--cache-write", "--", "cat", "/cache/marker"])?
+    check(marker == "online\n", "disposable write leaked into the persistent cache")?
     std.sys.write_text("${s.work}/package.json", r#"{"private":true,"dependencies":{"fixture":"1.0.0"}}"#)?
     let install: Vec<str> = [
         "pnpm", "--pm-on-fail=ignore", "install", "--ignore-scripts", "--ignore-pnpmfile",
         "--fetch-retries=0", "--registry=http://127.0.0.1:46251/",
     ]
     let populate: Vec<str> = [
-        "--packages", "nodejs,pnpm", GROUP, "registry", "--cache-write", "--", "./fixture", "--fixture", "pnpm",
+        "--packages", "nodejs,pnpm", GROUP, "registry", "--", "./fixture", "--fixture", "pnpm",
     ]
     populate.append_move(install.clone())
     let _ = run(s, populate)?
@@ -24,7 +37,7 @@ priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fa
     offline.append_move(["--offline", "--frozen-lockfile"])
     let _ = expect(s, offline, Options { cwd: s.other.clone() })?
     check(text("${s.other}/node_modules/fixture/value")? == "offline", "missing offline pnpm package")?
-    std.sys.Stdio.write_out("ok: cache overlay and offline pnpm reuse in a second project\n")?
+    std.sys.Stdio.write_out("ok: live shared cache, disposable writes and offline pnpm reuse\n")?
 }
 
 priv fn jekyll(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
@@ -79,9 +92,8 @@ registry = "sparse+http://127.0.0.1:46252/"
 
     let _ = expect(s, ["--no-cache", "--packages", "cargo,rustc", "--", "bash", "-ec", "touch ~/.cargo/registry/temporary"],
         Options { cwd: cwd.clone(), seconds: 600 })?
-    let registry = "${s.state}/shared/cargo-registry"
+    let registry = "${s.state}/cache/cargo-registry"
     check(!std.sys.Fs.exists("$registry/temporary")?, "disposable launch persisted a Cargo registry")?
-    std.sys.Fs.remove(registry)?
     std.sys.Fs.symlink("..", registry)?
     let _ = expect(s, ["--packages", "cargo,rustc", "--", "true"], Options { cwd: cwd.clone(), code: 125 })?
     std.sys.Fs.remove(registry)?

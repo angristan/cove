@@ -1,0 +1,53 @@
+namespace cove
+
+priv fn cache_directory(root: str, path: str) -> bool needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let dir = root.clone()
+    for part in path.split("/") {
+        dir.push("/")
+        dir.push(part)
+        let meta = std.sys.Fs.stat(dir) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return false
+            _ => ?
+        }
+        if !(meta.kind is .Dir) { fail Failure { message: "expected a cache directory: $dir" } }
+    }
+    true
+}
+
+priv fn upgrade_cache(state: str, cache: str) needs { Linux, std.sys.Fs, std.os.Libc, std.sys.Clock }
+        fails { Failure, std.sys.IoError } {
+    let ready = "$state/shared/.unified"
+    if std.sys.Fs.exists(ready)? { return }
+    let init = lock_file("$state/cache-init.lock", .Exclusive)?
+    defer std.os.close_quiet(move init)
+    if std.sys.Fs.exists(ready)? { return }
+    let lock = lock_file("$state/cache.lock", .ExclusiveNonBlocking)?
+    defer std.os.close_quiet(move lock)
+    // Older releases kept six directories outside cache/. On retry, each
+    // completed rename has already removed its source. shared.tmp may hold
+    // downloads from an interrupted upgrade to that layout.
+    for dir in ["shared", "shared.tmp"] {
+        if !cache_directory(state, dir)? { continue }
+        let source = "$state/$dir"
+        for name in ["go", "go-build", "uv", "npm", "cargo-registry", "bun"] {
+            if !cache_directory(source, name)? { continue }
+            let path = match name {
+                "go-build" => "xdg/go-build",
+                "npm" => "npm/_cacache",
+                "bun" => "xdg/.bun/install/cache",
+                _ => name.clone(),
+            }
+            // Validate guest-writable parents before creating any missing
+            // ones. rename replaces only an empty mount point, never data.
+            let _ = cache_directory(cache, path)?
+            let dst = "$cache/$path"
+            if (try std.path.parent(dst)) is .Ok(parent) { std.sys.Fs.make_dir_all(parent)? }
+            std.sys.Fs.rename("$source/$name", dst) catch {
+                std.sys.IoError { kind, .. } => fail Failure {
+                    message: "cannot migrate $source/$name to $dst: ${kind.message()}"
+                }
+            }
+        }
+    }
+    private_dir(ready)?
+}

@@ -6,7 +6,7 @@ Cortex-A76. ARM64 support is experimental.
 
 Enable `nix-command` and `flakes` in Nix. The integration
 suite also needs Bash, a kernel with Landlock ABI 10 or later, unprivileged
-user namespaces, OverlayFS and dummy network interfaces.
+user namespaces and dummy network interfaces.
 
 ```sh
 git clone https://github.com/angristan/cove.git
