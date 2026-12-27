@@ -98,8 +98,8 @@ cove --network --packages curl -- curl -I https://example.com
 
 Cove sets `HTTPS_PROXY` for tools like curl. Direct connections stay
 blocked. The proxy allows connections to public IPv4 addresses on port 443
-and currently requires a physical Ethernet interface whose name starts
-with `en`.
+through a default gateway on the host. Wi-Fi, Ethernet and virtual
+interfaces work without specifying a device name.
 
 **Uploads are possible**, and changes to the shared package cache persist.
 Check the [network requirements and pnpm example](docs/recipes.md#downloads)

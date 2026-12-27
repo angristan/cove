@@ -82,7 +82,7 @@ priv fn tunnel(upstream: i32) needs { Socket, std.sys.Clock } {
 
 // Only the worker sees the untrusted request. Never log client data.
 priv fn serve_connect()
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, Socket, Resolver, Dial } {
+    needs { std.sys.Process, std.sys.Clock, std.sys.Net, Socket, Resolver, Dial } {
     let result = try { upstream(request(0)?)? }
     let .Ok(fd) = result else {
         // A client may already have disconnected while the lookup was running.

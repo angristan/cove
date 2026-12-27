@@ -40,7 +40,7 @@ priv layer RouteTimeout: std.sys.Process needs { std.sys.Process } {
 }
 
 test "a route timeout denies the request before dialing" {
-    provide { std.sys.Process.Test, std.sys.MemFs, TestResolver, TestDial(true, false), std.sys.Net.Live } {
+    provide { std.sys.Process.Test, TestResolver, TestDial(true, false), std.sys.Net.Live } {
         provide { RouteTimeout } {
             let result = try { std.sys.Net.close_quiet(upstream("CONNECT 1.1.1.1:443 HTTP/1.1")?) }
             assert result.is_err()
@@ -48,22 +48,72 @@ test "a route timeout denies the request before dialing" {
     }
 }
 
-test "both destination routes must use the default device and gateway" {
-    let base = Route { dev: "en0", gateway: "192.168.1.1" }
-    check_routes(base, base, base)?
-    for bad in [Route { dev: "tailscale0", gateway: "192.168.1.1" },
-        Route { dev: "en0", gateway: "192.168.1.2" }] {
-        assert (try check_routes(base, bad, base)).is_err()
-        assert (try check_routes(base, base, bad)).is_err()
+priv layer RouteTable(defaults: str, unbound: str, bound: str, dev: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == config("IP") && cmd.timeout_ns == 3000000000
+        let args = std.text.join(cmd.args, " ")
+        let query = "-j -4 route get 1.1.1.1 ipproto tcp dport 443"
+        let text = if args == query { unbound.clone() }
+            else if args == "$query oif $dev" { bound.clone() }
+            else {
+                assert args == "-j -4 route show default"
+                defaults.clone()
+            }
+        std.sys.Output { status: .Code { code: 0 }, stdout: text, stderr: "" }
+    }
+    ..
+}
+
+priv fn test_uplink(defaults: str, unbound: str, bound: str, dev: str) -> str
+        needs { std.sys.Process } fails { Denied } {
+    provide { RouteTable(defaults, unbound, bound, dev) } { uplink("1.1.1.1")? }
+}
+
+test "use the selected default regardless of interface name or hardware" {
+    provide { std.sys.Process.Test } {
+        for dev in ["wlp2s0", "eth0", "enp1s0", "br0", "uplink-1"] {
+            let path = Route { dst: "1.1.1.1", dev: dev.clone(), gateway: "192.0.2.1" }
+            let selected = "[${std.json.encode(path)}]"
+            let defaults: Vec<Route> = [
+                Route { dst: "default", dev: "tun0" },
+                Route { dst: "default", dev: "wlan0", gateway: "192.0.2.2" },
+                Route { dst: "default", dev: dev.clone(), gateway: "192.0.2.1" },
+            ]
+            assert test_uplink(std.json.encode(defaults), selected, selected, dev)? == dev
+        }
     }
 }
 
-test "ip must return one unicast route with a gateway" {
-    let base = one_route(r#"[{"dev":"en0","gateway":"192.168.1.1","flags":[]}]"#)?
-    assert base == Route { dev: "en0", gateway: "192.168.1.1" }
-    for text in ["[]", "invalid", r#"[{"dev":"en0"}]"#, r#"[{"dev":"en0","gateway":""}]"#,
-        r#"[{"dev":"en0","gateway":"192.168.1.1","type":"local"}]"#,
-        r#"[{"dev":"en0","gateway":"a"},{"dev":"en0","gateway":"b"}]"#] {
-        assert (try one_route(text)).is_err()
+test "both destination routes must use the same default device and gateway" {
+    provide { std.sys.Process.Test } {
+        let defaults = r#"[{"dst":"default","dev":"eth0","gateway":"192.0.2.1"}]"#
+        let selected = r#"[{"dst":"1.1.1.1","dev":"eth0","gateway":"192.0.2.1","flags":[]}]"#
+        assert test_uplink(defaults, selected, selected, "eth0")? == "eth0"
+        for dev in ["eth0", "tun0"] {
+            let gateway = if dev == "eth0" { "192.0.2.2" } else { "192.0.2.1" }
+            let other = Route { dst: "1.1.1.1", dev: dev.clone(), gateway }
+            let bad = "[${std.json.encode(other)}]"
+            assert (try test_uplink(defaults, bad, selected, dev)).is_err()
+            assert (try test_uplink(defaults, selected, bad, "eth0")).is_err()
+            assert (try test_uplink(defaults, bad, bad, dev)).is_err()
+        }
+        for bad in ["[]", "invalid", r#"[{"dst":"default","dev":"eth0"}]"#,
+            r#"[{"dst":"default","dev":"eth0","gateway":"192.0.2.1","type":"local"}]"#] {
+            assert (try test_uplink(bad, selected, selected, "eth0")).is_err()
+        }
+    }
+}
+
+test "each lookup must return one unicast route with a device and gateway" {
+    provide { std.sys.Process.Test } {
+        let defaults = r#"[{"dst":"default","dev":"eth0","gateway":"192.0.2.1"}]"#
+        for bad in ["[]", "invalid", r#"[{"dst":"1.1.1.1","dev":"eth0"}]"#,
+            r#"[{"dst":"1.1.1.1","dev":"","gateway":"192.0.2.1"}]"#,
+            r#"[{"dst":"1.1.1.1","dev":"eth0","gateway":""}]"#,
+            r#"[{"dst":"1.1.1.1","dev":"eth0","gateway":"192.0.2.1","type":"local"}]"#,
+            r#"[{"dst":"8.8.8.8","dev":"eth0","gateway":"192.0.2.1"}]"#,
+            r#"[{"dst":"1.1.1.1","dev":"eth0","gateway":"192.0.2.1"},{"dst":"1.1.1.1","dev":"eth0","gateway":"192.0.2.1"}]"#] {
+            assert (try test_uplink(defaults, bad, bad, "eth0")).is_err()
+        }
     }
 }

@@ -70,45 +70,48 @@ priv fn resolve_v4(host: str) -> std.sys.Ipv4Addr needs { Resolver } fails { Den
 
 @derive(std.Json, std.Eq)
 priv struct Route {
-    dev: str
-    gateway: str
+    dst: str
+    // A default on an unrelated link may have no gateway or a list of
+    // nexthops. Only a concrete device and gateway can match a lookup.
+    dev: str = ""
+    gateway: str = ""
     @std.Json(rename: "type")
     kind: str = "unicast"
 }
 
-priv fn one_route(text: str) -> Route fails { Denied } {
-    let rows = std.json.decode<Vec<Route>>(text) catch { _ => fail Denied {} }
+priv fn routes(cmd: std.sys.Command) -> Vec<Route> needs { std.sys.Process } fails { Denied } {
+    let result = std.sys.Process.run(cmd) catch { _ => fail Denied {} }
+    std.json.decode<Vec<Route>>(result.stdout) catch { _ => fail Denied {} }
+}
+
+priv fn lookup(cmd: std.sys.Command, address: str) -> Route needs { std.sys.Process } fails { Denied } {
+    let rows = routes(cmd)?
     let .Some(row) = rows.try_pop() else { fail Denied {} }
-    if !rows.is_empty() || row.kind != "unicast" || row.gateway.is_empty() { fail Denied {} }
+    if !rows.is_empty() || row.dst != address || row.kind != "unicast" ||
+        row.dev.is_empty() || row.gateway.is_empty() { fail Denied {} }
     row
 }
 
-priv fn route(cmd: std.sys.Command) -> Route needs { std.sys.Process } fails { Denied } {
-    let result = std.sys.Process.run(cmd) catch { _ => fail Denied {} }
-    one_route(result.stdout)?
-}
-
-priv fn check_routes(base: Route, unbound: Route, bound: Route) fails { Denied } {
-    if unbound != base || bound != base { fail Denied {} }
-}
-
-priv fn uplink(move address: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Denied } {
+priv fn uplink(address: str) -> str needs { std.sys.Process } fails { Denied } {
     let cmd = std.sys.command(config("IP"))
     cmd.timeout_ns = 3000000000
-    cmd.args = ["-j", "-4", "route", "show", "default"]
-    let base = route(cmd)?
-    let dev = base.dev
-    if !dev.starts_with("en") || !(std.sys.Fs.exists("/sys/class/net/$dev/device") ?? false) { fail Denied {} }
-    cmd.args = ["-j", "-4", "route", "get", move address, "ipproto", "tcp", "dport", "443"]
+    // Let Linux choose the route for this flow, even with multiple uplinks.
+    cmd.args = ["-j", "-4", "route", "get", address.clone(), "ipproto", "tcp", "dport", "443"]
+    let selected = lookup(cmd, address)?
+
     // Policy routing can change when a socket is bound to an interface.
-    let unbound = route(cmd)?
-    cmd.args.append_move(["oif", dev.clone()])
-    check_routes(base, unbound, route(cmd)?)?
-    base.dev
+    cmd.args.append_move(["oif", selected.dev.clone()])
+    if lookup(cmd, address)? != selected { fail Denied {} }
+
+    // Only use a device and gateway that also carry a default route.
+    cmd.args = ["-j", "-4", "route", "show", "default"]
+    selected.dst = "default"
+    if !routes(cmd)?.contains(selected) { fail Denied {} }
+    selected.dev
 }
 
 priv fn upstream(line: str) -> std.os.Fd
-    needs { Resolver, Dial, std.sys.Net, std.sys.Process, std.sys.Fs } fails { Denied } {
+    needs { Resolver, Dial, std.sys.Net, std.sys.Process } fails { Denied } {
     let host = destination(line)?
     let ip = resolve_v4(host)?
     let dev = uplink(ip.text())?

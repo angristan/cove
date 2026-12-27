@@ -67,11 +67,16 @@ allows uploads to public IPv4 destinations on port 443. Clients must honor
 `HTTPS_PROXY` and use CONNECT. The proxy does not inspect tunnel traffic or
 enforce TLS. The workload cannot make direct DNS or outbound connections.
 
-The proxy currently requires a single IPv4 default route through a physical
-Ethernet interface named `en*` with a gateway. It rejects routes that use a
-different interface or gateway. Expect a `403` on Wi-Fi, `eth0`, many VMs
-and some VPN setups. This constraint only affects `--network`. Host Nix
-uses the host’s own network to provision tools.
+Linux chooses the interface for each destination. You can have several
+default routes, for example when both Wi-Fi and Ethernet are connected.
+The selected interface and gateway must appear together in
+`ip -4 route show default`. Cove also checks that binding to the interface
+keeps the same route.
+
+If you get a `403`, check for a route without a gateway or a VPN that
+routes the destination through a different interface or gateway. Cove
+rejects the request instead of trying another interface. These checks
+apply to `--network`. Nix uses the host’s network to provision tools.
 
 ## Reuse a cache
 
