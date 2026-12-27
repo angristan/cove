@@ -23,18 +23,31 @@ runs offline by default, with a writable project and a fresh home directory.
    the network even when the tests run offline. Cove saves the paths so
    later runs can reuse the same files without invoking Nix.
 2. **[Bubblewrap](https://github.com/containers/bubblewrap)** is a sandboxing
-   tool. It uses Linux namespaces to give Bun its own
-   view of the filesystem, processes and network. Cove uses it to mount
-   your project at `/workspace`, make Bun and its libraries read-only and
-   give the tests a fresh home directory.
+   tool. It uses Linux namespaces to give Bun its own view of the filesystem,
+   processes and network. Cove uses it to mount your project at `/workspace`,
+   make Bun and its libraries read-only and provide a fresh home directory.
 3. **[Landlock](https://docs.kernel.org/userspace-api/landlock.html)** is a
-   security feature built into the Linux kernel. Before
-   starting Bun, Cove uses it to limit where the tests can write files
-   and which network connections they can open. By default, even a TCP
-   connection to `localhost` is blocked. Child processes inherit the rules.
+   Linux kernel feature that lets a process give up permissions. Before
+   starting Bun, Cove limits where it can write files and which network
+   connections it can open. Bun and all its child processes inherit those
+   restrictions.
 
 When the tests finish, Cove returns their exit code and discards the
 temporary home and `/tmp`. Changes to your project remain on disk.
+
+### Why both Bubblewrap and Landlock?
+
+Bubblewrap gives the command a private environment. Landlock limits what
+the command can do inside it.
+
+Take `localhost:8000`. Bubblewrap gives the sandbox its own `localhost`,
+so a test can’t reach a server on the host at that address. With Bubblewrap
+alone, the test could still start a server inside the sandbox and connect
+to it. Cove uses Landlock to block TCP binds and connections by default.
+
+If your tests need a server, [`--group`](#choose-a-network-mode) allows
+that traffic on a shared, private network. Landlock alone could restrict
+ports, but it couldn’t give the group its own `localhost`.
 
 ## What crosses the boundary?
 
