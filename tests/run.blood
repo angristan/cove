@@ -1,0 +1,141 @@
+namespace smoke
+
+// A failed check must unwind the suite so child handles and the temporary
+// directory are released. A trapping assertion would skip those defers.
+priv struct Failure { message: str }
+
+priv fn check(ok: bool, message: str) fails { Failure } {
+    if !ok { fail Failure { message: message.clone() } }
+}
+
+priv fn text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed {} => fail std.sys.io(.Invalid, path)
+        _ => ?
+    }
+}
+
+priv struct Suite {
+    cli: str
+    root: str
+    work: str
+    other: str
+    state: str
+    env: Vec<str>
+}
+
+priv struct Options {
+    cwd: str = ""
+    shell: str = ""
+    short: bool = false
+    code: u8 = 0
+    error: str = ""
+    seconds: u64 = 60
+}
+
+priv const SECOND: u64 = 1000000000
+
+priv fn command(s: Suite, args: Vec<str>, opts: Options) -> std.sys.Command {
+    let cmd = std.sys.command(if opts.shell.is_empty() { s.cli } else { "bash" })
+    if !opts.shell.is_empty() {
+        cmd.args = ["-ec", opts.shell.clone(), "_", s.cli.clone()]
+    }
+    if !opts.short { cmd.args.push("run") }
+    cmd.args.append_move(args.clone())
+    cmd.cwd = if opts.cwd.is_empty() { s.work.clone() } else { opts.cwd.clone() }
+    let env = s.env.clone()
+    env.push("SANDBOX_STATE=${s.state}")
+    env.push("TEST_MARKER=hidden")
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = opts.seconds * SECOND
+    cmd
+}
+
+priv fn launch(s: Suite, args: Vec<str>, opts: Options, keep_stdin: bool) -> std.sys.IoChild
+        needs { std.sys.Process } fails { std.sys.IoError } {
+    let streams = std.sys.SpawnOptions.piped()
+    if !keep_stdin { streams.stdin = .Null }
+    std.sys.spawn_io(command(s, args, opts), streams)?
+}
+
+// A launcher can exit while descendants still hold its pipes. Read both
+// to EOF under the original spawn deadline; each read drains the other pipe.
+priv fn finish(mut child: std.sys.IoChild, args: Vec<str>, opts: Options) -> str
+        fails { Failure, std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    while child.read_stdout_some(mut out)? != 0 {}
+    while child.read_stderr_some(mut err)? != 0 {}
+    let .Some(status) = child.wait_within(opts.seconds * SECOND)? else {
+        fail Failure { message: "child timed out: $args" }
+    }
+    let stdout = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+    let stderr = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move err))
+    if status != .Code(opts.code) {
+        let label = std.text.join(args, " ")
+        fail Failure { message: "$label: expected exit ${opts.code}, got $status\n$stdout$stderr" }
+    }
+    if !opts.error.is_empty() {
+        check(stderr.contains(opts.error), "expected '${opts.error}' in stderr: $stderr")?
+    }
+    stdout
+}
+
+priv fn expect(s: Suite, args: Vec<str>, opts: Options) -> str
+        needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let child = launch(s, args, opts, false)?
+    defer std.sys.IoChild.abort(move child)
+    finish(mut child, args, opts)?
+}
+
+priv fn run(s: Suite, args: Vec<str>) -> str
+        needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    expect(s, args, Options {})?
+}
+
+priv fn start(s: Suite, args: Vec<str>) -> std.sys.IoChild
+        needs { std.sys.Process } fails { std.sys.IoError } {
+    // Background fixtures use EOF on stdin to detect the runner's death.
+    launch(s, args, Options {}, true)?
+}
+
+priv fn remaining(deadline: u64) -> u64 needs { std.sys.Clock } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail Failure { message: "child process timed out" } }
+    deadline - now
+}
+
+priv fn ready(mut child: std.sys.IoChild, seconds: u64) -> str
+        needs { std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + seconds * SECOND
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let count = child.read_stdout_within(mut buf, remaining(deadline)?)?
+        if count == 0 {
+            let err = std.bytes.Bytes.new()
+            let _ = child.read_stderr_within(mut err, 0) ?? 0
+            let detail = err.to_str() ?? "invalid stderr"
+            fail Failure { message: "child ${child.pid()} closed stdout before startup: $detail" }
+        }
+        check(buf.len() < 1024, "oversized readiness line from ${child.pid()}")?
+        let line = buf.to_str() catch { _ => fail Failure { message: "invalid readiness line" } }
+        if line.ends_with("\n") { return line }
+    }
+}
+
+// Signal only Cove. Wait for descendants to close both pipes before checking
+// cleanup. The caller owns an abort guard for the process group on failure.
+priv fn stop(mut child: std.sys.IoChild, signal: i32)
+        needs { std.sys.Process, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 5 * SECOND
+    std.sys.Process.kill(child.pid().to_u64(), signal) catch {
+        e => fail Failure { message: "cannot signal ${child.pid()}: errno ${e.code}" }
+    }
+    let bytes = std.bytes.Bytes.new()
+    check(child.read_stdout_within(mut bytes, remaining(deadline)?)? == 0, "unexpected stdout during shutdown")?
+    check(child.read_stderr_within(mut bytes, remaining(deadline)?)? == 0, "unexpected stderr during shutdown")?
+    let .Some(status) = child.wait_within(remaining(deadline)?)? else {
+        fail Failure { message: "Cove did not exit after signal $signal" }
+    }
+    if signal == std.sys.SIGKILL { check(status == .Signal(signal.to_u8()), "unexpected exit: $status")? }
+}

@@ -1,0 +1,133 @@
+namespace smoke
+
+priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let _ = run(s, ["--cache-write", "--", "bash", "-ec", "echo base >/cache/marker"])?
+    let _ = run(s, ["--", "bash", "-ec", "echo private >/cache/marker"])?
+    let marker = expect(s, ["--", "cat", "/cache/marker"], Options { cwd: s.other.clone() })?
+    check(marker == "base\n", "a disposable overlay changed the shared cache")?
+    std.sys.write_text("${s.work}/package.json", r#"{"private":true,"dependencies":{"fixture":"1.0.0"}}"#)?
+    let install: Vec<str> = [
+        "pnpm", "--pm-on-fail=ignore", "install", "--ignore-scripts", "--ignore-pnpmfile",
+        "--fetch-retries=0", "--registry=http://127.0.0.1:46251/",
+    ]
+    let populate: Vec<str> = [
+        "--packages", "nodejs,pnpm", GROUP, "registry", "--cache-write", "--", "./fixture", "--fixture", "pnpm",
+    ]
+    populate.append_move(install.clone())
+    let _ = run(s, populate)?
+    for name in ["package.json", "pnpm-lock.yaml"] {
+        let _ = std.sys.Fs.copy_file("${s.work}/$name", "${s.other}/$name")?
+    }
+    let offline: Vec<str> = ["--packages", "nodejs,pnpm", "--"]
+    offline.append_move(move install)
+    offline.append_move(["--offline", "--frozen-lockfile"])
+    let _ = expect(s, offline, Options { cwd: s.other.clone() })?
+    check(text("${s.other}/node_modules/fixture/value")? == "offline", "missing offline pnpm package")?
+    std.sys.Stdio.write_out("ok: cache overlay and offline pnpm reuse in a second project\n")?
+}
+
+priv fn jekyll(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    std.sys.Fs.create_dir("${s.work}/site")?
+    std.sys.write_text("${s.work}/site/index.html", "---\n---\n{{ 'cove' | upcase }}\n")?
+    let _ = expect(s, ["--packages", "ruby,jekyll", "--", "jekyll", "build", "--source", "site",
+        "--destination", "_site", "--disable-disk-cache"], Options { seconds: 600 })?
+    check(text("${s.work}/_site/index.html")?.trim() == "COVE", "wrong Liquid output")?
+    std.sys.Stdio.write_out("ok: pinned Jekyll renders Liquid offline\n")?
+}
+
+priv fn loader(s: Suite) needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let _ = run(s, ["--", "bash", "-ec", r#"
+        test ! -e ~/.cargo
+        test -z "${PLAYWRIGHT_BROWSERS_PATH-}${FONTCONFIG_FILE-}"
+    "#])?
+    let _ = expect(s, ["--packages", "patchelf", "--", "bash", "-ec", r#"
+        cp "$(type -P true)" ./true
+        chmod u+w true
+        patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 ./true
+    "#], Options { seconds: 600 })?
+    let _ = run(s, ["--", "./true"])?
+}
+
+priv fn cargo(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let cwd = "${s.work}/cargo"
+    workspace(cwd)?
+    std.sys.write_text("$cwd/lib.rs", "")?
+    std.sys.write_text("$cwd/Cargo.toml", r#"
+[package]
+name = "client"
+version = "1.0.0"
+edition = "2024"
+[lib]
+path = "lib.rs"
+[dependencies]
+fixture = "=1.0.0"
+"#)?
+    std.sys.Fs.create_dir("$cwd/.cargo")?
+    std.sys.write_text("$cwd/.cargo/config.toml", r#"
+[source.crates-io]
+replace-with = "local"
+[source.local]
+registry = "sparse+http://127.0.0.1:46252/"
+"#)?
+
+    let _ = expect(s, ["--packages", "cargo,rustc", "--", "bash", "-ec", "touch ~/.cargo/registry/temporary"],
+        Options { cwd: cwd.clone(), seconds: 600 })?
+    let registry = "${s.state}/cache/cargo-registry"
+    check(!std.sys.Fs.exists(registry)?, "read-only launch persisted a Cargo registry")?
+    std.sys.Fs.symlink("..", registry)?
+    let _ = expect(s, ["--packages", "cargo,rustc", "--", "true"], Options { cwd: cwd.clone(), code: 125 })?
+    std.sys.Fs.remove(registry)?
+    let _ = expect(s, ["--packages", "cargo,rustc", GROUP, "crates", "--cache-write", "--", "./fixture", "--fixture", "cargo"],
+        Options { cwd: cwd.clone() })?
+    let cached = for dir in std.sys.Fs.list("$registry/cache")? {
+        if std.sys.Fs.exists("$registry/cache/${dir.name}/fixture-1.0.0.crate")? { break true }
+    } else { false }
+    check(cached, "no crate in the shared Cargo cache")?
+    let second = "${s.other}/cargo"
+    std.sys.Fs.make_dir_all("$second/.cargo")?
+    for path in ["lib.rs", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"] {
+        let _ = std.sys.Fs.copy_file("$cwd/$path", "$second/$path")?
+    }
+    let opts = Options { cwd: second }
+    let _ = expect(s, ["--packages", "cargo,rustc", "--", "bash", "-ec", r#"
+        test ! -e ~/.cargo/config.toml
+        test ! -e ~/.cargo/credentials.toml
+        cargo fetch --offline --locked
+        rm ~/.cargo/registry/cache/*/fixture-1.0.0.crate
+    "#], opts)?
+    let _ = expect(s, ["--packages", "cargo,rustc", "--", "cargo", "fetch", "--offline", "--locked"], opts)?
+    std.sys.Stdio.write_out("ok: conventional ELF loader, Cargo registry reuse and disposable configuration\n")?
+}
+
+priv fn playwright(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let opts = Options { seconds: 600 }
+    let root = expect(s, ["--packages", "playwright-browsers", "--", "bash", "-ec", r#"
+        test -r "$FONTCONFIG_FILE"
+        test -d "$PLAYWRIGHT_BROWSERS_PATH"
+        echo "$PLAYWRIGHT_BROWSERS_PATH"
+    "#], opts)?.trim()
+    check(root.starts_with("/nix/store/"), "expected Playwright browsers from the Nix store")?
+    let _ = run(s, ["--", "test", "!", "-e", root])?
+    // Run a real Playwright workload. Chromium can launch without working
+    // fonts and still return empty innerText.
+    std.sys.write_text("${s.work}/text.spec.js", r#"
+const { test } = require('@playwright/test');
+test('probe', async ({ page }) => {
+    await page.setContent('<h1>Ready</h1>');
+    const online = await page.evaluate(() => navigator.onLine);
+    const text = await page.locator('h1').innerText();
+    require('node:fs').writeFileSync('observed', `${online}:${text}`);
+});
+"#)?
+    for mode in ["", GROUP, BROWSER] {
+        let args: Vec<str> = ["--packages", "playwright-browsers", "--packages", "playwright-test"]
+        if !mode.is_empty() { args.append_move([mode.clone(), "ui"]) }
+        args.append_move(["--", "playwright", "test", "--workers=1", "text.spec.js"])
+        let _ = expect(s, args, opts)?
+        let actual = text("${s.work}/observed")?
+        let online = mode == BROWSER
+        check(actual == "$online:Ready", "Chromium $mode: expected $online:Ready, got $actual")?
+        std.sys.Fs.remove("${s.work}/observed")?
+    }
+    std.sys.Stdio.write_out("ok: visible text and navigator.onLine in default, loopback and browser modes\n")?
+}

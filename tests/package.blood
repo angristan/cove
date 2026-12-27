@@ -1,0 +1,5 @@
+Package {
+    name: "smoke"
+    entry: "smoke.main"
+    ffi: Ffi {}
+}

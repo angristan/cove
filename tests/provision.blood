@@ -1,0 +1,77 @@
+namespace smoke
+
+priv fn node_root(state: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let tools = "$state/tools"
+    let pins = std.sys.Fs.list(tools)?
+    check(pins.len() == 1, "expected one nixpkgs revision")?
+    let pin = "$tools/${pins[0].name}"
+    let recipes = std.sys.Fs.list(pin)?
+    check(recipes.len() == 1, "expected one package recipe")?
+    "$pin/${recipes[0].name}/nodejs/root"
+}
+
+priv fn node_version(s: Suite, args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
+    run(s, args) catch {
+        std.sys.IoError { path, kind } => fail Failure { message: "$path: ${kind.message()}" }
+        _ => ?
+    }
+}
+
+priv fn provisioning(s: Suite)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
+    let version: Vec<str> = ["--packages", "nodejs", "--", "node", "-v"]
+    // Drain every launch concurrently: the lock holder may fill stderr
+    // while the other two processes are waiting for it.
+    scope {
+        let a = fork { node_version(s, version)? }
+        let b = fork { node_version(s, version)? }
+        let c = fork { node_version(s, version)? }
+        let (one, two, three) = (a.join(), b.join(), c.join())
+        let first = one?
+        let second = two?
+        let third = three?
+        check(first.starts_with("v") && first == second && first == third, "inconsistent Node versions")?
+    }
+    let root = node_root(s.state)?
+    {
+        let lock = std.sys.Fs.open("${s.state}/provision.lock", .ReadWrite)?
+        defer std.sys.Fs.close_quiet(move lock)
+        let limit = std.sys.Clock.now() + 5 * SECOND
+        loop {
+            std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => {
+                    check(std.sys.Clock.now() < limit, "provisioning lock still held after five seconds")?
+                    std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
+                    continue
+                }
+                _ => ?
+            }
+            break
+        }
+        let inode = std.sys.Fs.stat_fd(lock)?.inode
+        let _ = expect(s, version, Options { seconds: 10 })?
+        std.sys.Fs.remove(root)?
+        let cold = start(s, version)?
+        defer std.sys.IoChild.abort(move cold)
+        // A slow launch alone doesn't prove the child reached flock.
+        let deadline = std.sys.Clock.now() + 5 * SECOND
+        let queued = loop {
+            let locks = text("/proc/locks")?
+            let found = for line in locks.lines() {
+                let fields = line.split_whitespace()
+                if fields.len() > 6 && fields[1] == "->" && fields[2] == "FLOCK" &&
+                    fields[3] == "ADVISORY" && fields[4] == "WRITE" &&
+                    fields[5] == "${cold.pid()}" && fields[6].ends_with(":$inode") { break true }
+            } else { false }
+            if found || std.sys.Clock.now() >= deadline { break found }
+            std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
+        }
+        check(queued, "cold launch did not queue on the provisioning lock")?
+        stop(mut cold, std.sys.SIGKILL)?
+        check(!std.sys.Fs.exists(root)?, "queued launch recreated a GC root")?
+    }
+    let _ = run(s, version)?
+    let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
+    check(restored.kind is .Dir, "missing restored GC root")?
+    std.sys.Stdio.write_out("ok: cold provisioning queue, warm launch and GC root recovery\n")?
+}

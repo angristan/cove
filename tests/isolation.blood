@@ -1,0 +1,109 @@
+namespace smoke
+
+priv fn state_boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let ok: Vec<str> = ["--", "true"]
+    for dir in [s.state.clone(), s.root.clone()] {
+        let _ = expect(s, ok, Options { cwd: dir.clone(), code: 125 })?
+    }
+    // Construct invalid UTF-8 at the exec boundary.
+    let _ = expect(s, ok, Options {
+        shell: r#"export HOME="$PWD/../other" SANDBOX_STATE="$PWD/state"$'\xff'; exec "$@""#,
+        code: 125, error: "UTF-8",
+    })?
+    check(!std.sys.Fs.exists("${s.other}/.local")?, "invalid state fell back to HOME")?
+    std.sys.Fs.create_dir("${s.root}/home")?
+    let _ = expect(s, ok, Options {
+        shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home"; exec "$@""#, short: true,
+    })?
+    check(std.sys.Fs.stat("${s.root}/home/.local/state/cove/cache")?.kind is .Dir, "missing default cache")?
+    std.sys.Fs.symlink(s.other, "${s.work}/alias")?
+    let _ = expect(s, ok, Options {
+        shell: r#"export SANDBOX_STATE="$PWD/alias/state"; exec "$@""#, code: 125,
+    })?
+    check(!std.sys.Fs.exists("${s.other}/state")?, "created state through a workspace symlink")?
+}
+
+priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let path = "${s.other}/private"
+    std.sys.write_text(path, "outside")?
+    let stat = std.sys.Fs.stat(path)?
+    let _ = expect(s, ["--", "./fixture", "--fixture", "descriptors", "${stat.dev}", "${stat.inode}"],
+        Options { shell: r#"exec 3<../other/private; exec "$@""# })?
+    let killed = expect(s, ["--", "bash", "-c", r"kill -TERM $$"], Options { code: 143 })?
+    check(killed.is_empty(), "unexpected output from signalled command")?
+    state_boundaries(s)?
+    // An executable without a shebang exercises the launcher's ENOEXEC fallback.
+    {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${s.work}/plain"), .Truncate, 0o700)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, r#"printf "%s" "$1"; exit 42"#)?
+    }
+    let plain = expect(s, ["--", "./plain", "two words"], Options { code: 42 })?
+    check(plain == "two words", "lost argument in shell fallback")?
+    let _ = expect(s, ["--", "echo"], Options {
+        short: true, shell: r#"exec "$@" $'\xff'"#, code: 125, error: "UTF-8",
+    })?
+    std.sys.Fs.symlink(path, "${s.work}/.git")?
+    let _ = expect(s, ["--", "true"], Options { code: 125 })?
+    std.sys.Fs.remove("${s.work}/.git")?
+    let _ = run(s, ["--", "./fixture", "--fixture", "udp"])?
+    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries, Git symlink and UDP\n")?
+}
+
+priv fn isolation(s: Suite)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio }
+        fails { Failure, std.sys.IoError } {
+    let marker = "${s.work}/.git"
+    std.sys.write_text(marker, "host pointer")?
+    let arg = r"$x ' ;"
+    let output = expect(s, ["--", "bash", "-c", r#"printf "%s" "$1"; exit 23"#, "_", arg.clone()], Options { code: 23 })?
+    check(output == arg, "shell argument changed")?
+    let _ = run(s, ["--", "bash", "-ec", r#"
+        test ! -s .git
+        test ! -e /nix/var/nix/daemon-socket/socket
+        test -z "${TEST_MARKER-}"
+        test "$(whoami)" = dev
+        echo work > persistent
+        echo tmp > /tmp/temporary
+        echo home > "$HOME/temporary"
+    "#])?
+    check(text(marker)? == "host pointer", "overwrote the Git pointer")?
+    std.sys.Fs.remove(marker)?
+    std.sys.Fs.create_dir(marker)?
+    std.sys.write_text("$marker/config", "private")?
+    let _ = run(s, ["--", "bash", "-ec", "test ! -e .git/config; test ! -w .git"])?
+    check(text("$marker/config")? == "private", "overwrote Git configuration")?
+    check(text("${s.work}/persistent")? == "work\n", "workspace change missing")?
+    let _ = run(s, ["--", "bash", "-ec", "test ! -e /tmp/temporary; test ! -e ~/temporary"])?
+    let invalid: Vec<Vec<str>> = [
+        ["--group", "../bad"],
+        ["--packages", "nodejs,../bad"],
+        ["--network", "--group", "test"],
+        ["--browser-group", "../bad"],
+        ["--browser-group", "test", "--network"],
+        ["--group", "test", "--browser-group", "test"],
+    ]
+    for flags in invalid {
+        let args = flags.clone()
+        args.append_move(["--", "true"])
+        let _ = expect(s, args, Options { code: 125 })?
+    }
+    {
+        // Keep the socket name short even under a long TMPDIR.
+        let dir = std.sys.Fs.open(s.work, .Read)?
+        defer std.sys.Fs.close_quiet(move dir)
+        let listener = std.sys.Unix.listen("/proc/self/fd/${dir.borrow().raw_fd()}/listener", 1)?
+        defer std.sys.Net.close_quiet(move listener)
+        let _ = run(s, ["--", "./fixture", "--fixture", "offline", s.other.clone()])?
+    }
+    std.sys.Fs.remove("${s.work}/listener")?
+    let _ = run(s, ["--network", "--", "./fixture", "--fixture", "proxy"])?
+    // poll() rejects a descriptor count above the process's soft limit.
+    let reply = expect(s, ["--network", "--", "bash", "-ec", r#"
+        exec 8<>/dev/tcp/127.0.0.1/3128
+        printf 'CONNECT 127.0.0.1:443 HTTP/1.1\r\n\r\n' >&8
+        head -1 <&8
+    "#], Options { shell: r#"ulimit -Sn 32; exec "$@""# })?
+    check(reply.starts_with("HTTP/1.1 403"), "proxy failed with a low descriptor limit")?
+    std.sys.Stdio.write_out("ok: arguments, exit status, persistent files, Git, environment, sockets and proxy\n")?
+}

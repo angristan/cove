@@ -3,9 +3,12 @@
   nixpkgs ? (
     builtins.fetchTree (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked
   ),
+  smoke ? false,
 }:
 let
   inherit (import ./nix/runtime.nix { inherit nixpkgs; }) pkgs runtime;
+  name = if smoke then "cove-smoke" else "cove";
+  sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
     url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/2fc168fc7611d011ecacc20c7e6a6d3ed063c89d";
     sha256 = "sha256-rFxUX2vnhxBxir5emSfFzsl7OulWr1fCm47GN60twWY=";
@@ -28,29 +31,35 @@ let
 in
 assert blood.version == "0.0.23";
 assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-pkgs.runCommand "cove"
+pkgs.runCommand name
   {
-    meta.mainProgram = "cove";
+    meta.mainProgram = name;
     nativeBuildInputs = [ blood ];
     BLOOD_OFFLINE = "1";
     BLOOD_DAEMON = "0";
     BLOOD_TOOLCHAIN = "local";
     BLOOD_DIRECT_LD = "0";
     src = pkgs.lib.fileset.toSource {
-      root = ./src;
-      fileset = pkgs.lib.fileset.fileFilter (f: f.hasExt "blood") ./src;
+      root = sources;
+      fileset = pkgs.lib.fileset.fileFilter (f: f.hasExt "blood") sources;
     };
-    paths = pkgs.replaceVars ./src/config.blood runtime;
+    paths = if smoke then null else pkgs.replaceVars ./src/config.blood runtime;
   }
-  ''
-    export HOME=$TMPDIR BLOOD_DB=$TMPDIR/db BLOOD_JOBS=$NIX_BUILD_CORES
-    cp -r "$src" project
-    chmod -R u+w project
-    cd project
-    cp "$paths" config.blood
-    blood test --engine native
-    blood check
-    blood lint
-    mkdir -p "$out/bin"
-    blood build --release -o "$out/bin/cove"
-  ''
+  (
+    ''
+      export HOME=$TMPDIR BLOOD_DB=$TMPDIR/db BLOOD_JOBS=$NIX_BUILD_CORES
+      cp -r "$src" project
+      chmod -R u+w project
+      cd project
+    ''
+    + pkgs.lib.optionalString (!smoke) ''
+      cp "$paths" config.blood
+      blood test --engine native
+    ''
+    + ''
+      blood check
+      blood lint
+      mkdir -p "$out/bin"
+      blood build --release -o "$out/bin/${name}"
+    ''
+  )

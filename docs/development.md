@@ -2,9 +2,8 @@
 
 Use a regular account on x86-64 Linux. The pinned Blood compiler requires
 an x86-64-v3 CPU. Enable `nix-command` and `flakes` in Nix. The integration
-suite also needs Node.js 24, Bash, `flock` (util-linux), a kernel with Landlock
-ABI 10 or later, unprivileged user namespaces, OverlayFS and dummy network
-interfaces.
+suite also needs Bash, a kernel with Landlock ABI 10 or later, unprivileged
+user namespaces, OverlayFS and dummy network interfaces.
 
 ```sh
 git clone https://github.com/angristan/cove.git
@@ -35,21 +34,26 @@ rmdir "$demo"
 ## Integration tests
 
 ```sh
-node tests/smoke.mjs ./result/bin/cove
+nix run .#smoke -- ./result/bin/cove
 ```
 
-The suite starts real sandboxes with temporary workspaces and private state. It checks
-package provisioning, cancellation, argument handling, exit status, file and
-socket isolation, network groups and cache reuse across projects.
+Nix builds a separate [Blood test runner](../tests/main.blood). It copies
+itself into temporary workspaces to check file and socket isolation from
+inside Cove. On the host it checks provisioning, cancellation, argument
+handling, exit status, network groups and cache reuse across projects.
+The runner uses [local registries](../tests/registry.blood) to test package
+downloads and offline installs. Cove provisions Node.js and pnpm inside
+the sandbox.
 
-The workloads use local fixtures. Host Nix may download missing packages.
-The optional suite also provisions Jekyll, Cargo, patchelf and Playwright
-browsers, which can require large downloads:
+Host Nix may download missing packages. The optional suite also provisions
+Jekyll, Cargo, patchelf and Playwright browsers, which can require large
+downloads. It runs a temporary Playwright spec to check visible text and
+`navigator.onLine` in Chromium:
 
 ```sh
-node tests/smoke.mjs ./result/bin/cove --toolchains
+nix run .#smoke -- ./result/bin/cove --toolchains
 ```
 
-Run the integration suite on the host where you intend to use Cove. A
-successful Nix build alone cannot establish that the host allows the
-namespace and filesystem operations needed at runtime.
+`nix flake check` builds the runner. Run the suite on the host where you
+intend to use Cove to verify that it allows the namespace and filesystem
+operations needed at runtime.

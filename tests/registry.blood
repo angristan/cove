@@ -1,0 +1,104 @@
+namespace smoke
+
+priv const PACKAGE_DIR: str = "/tmp/fixture"
+
+priv fn package_command(argv: Vec<str>, cwd: str)
+        needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 20 * SECOND
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != .Code(0) {
+        let label = std.text.join(argv, " ")
+        fail Failure { message: "$label: ${out.status}\n${out.stdout}${out.stderr}" }
+    }
+}
+
+priv fn npm_files() -> Map<str, Vec<u8>>
+        needs { std.sys.Process, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    std.sys.write_text("$PACKAGE_DIR/package.json", r#"{"name":"fixture","version":"1.0.0"}"#)?
+    std.sys.write_text("$PACKAGE_DIR/value", "offline")?
+    package_command(["pnpm", "pack"], PACKAGE_DIR)?
+    let archive = std.sys.Fs.read("$PACKAGE_DIR/fixture-1.0.0.tgz")?
+    let integrity = std.enc.base64_str(std.crypto.sha512(archive), .Standard)
+    let metadata = """
+        {"name":"fixture","versions":{"1.0.0":{"name":"fixture","version":"1.0.0",
+        "dist":{"tarball":"http://127.0.0.1:46251/file.tgz","integrity":"sha512-$integrity"}}},
+        "dist-tags":{"latest":"1.0.0"},"time":{"1.0.0":"2020-01-01T00:00:00Z"}}
+        """
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("/fixture", std.bytes.of_str(metadata))
+    files.insert("/file.tgz", move archive)
+    files
+}
+
+priv fn cargo_files() -> Map<str, Vec<u8>>
+        needs { std.sys.Process, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    std.sys.write_text("$PACKAGE_DIR/Cargo.toml", """
+        [package]
+        name = "fixture"
+        version = "1.0.0"
+        [lib]
+        path = "lib.rs"
+        """)?
+    std.sys.write_text("$PACKAGE_DIR/lib.rs", "")?
+    package_command(["cargo", "package", "--offline", "--no-verify"], PACKAGE_DIR)?
+    let archive = std.sys.Fs.read("$PACKAGE_DIR/target/package/fixture-1.0.0.crate")?
+    let checksum = std.enc.hex_32(std.crypto.sha256(archive))
+    let record = """
+        {"name":"fixture","vers":"1.0.0","deps":[],"features":{},"yanked":false,"cksum":"$checksum"}
+        """
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("/config.json", std.bytes.of_str(r#"{"dl":"http://127.0.0.1:46252"}"#))
+    files.insert("/fi/xt/fixture", std.bytes.of_str("${record.trim()}\n"))
+    files.insert("/fixture/1.0.0/download", move archive)
+    files
+}
+
+// One GET per connection: an idle keep-alive socket must not block the next download.
+priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>)
+        needs { std.sys.Net } fails { std.sys.IoError } {
+    while !std.tasks.scope_cancelled() {
+        let client = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move client)
+        let request = std.bytes.Bytes.new()
+        while !std.bytes.ends_with(request, b"\r\n\r\n") && request.len() < 16384 {
+            if std.sys.Net.recv(client, mut request)? == 0 { break }
+        }
+        let fields = (request.to_str() ?? "").split(" ")
+        if fields.len() >= 3 && fields[0] == "GET" && files.get_view(fields[1]) is .Some(body) {
+            std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n")?
+            std.sys.Net.send(client, body.view_of())?
+        } else {
+            std.sys.Net.send(client, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+        }
+    }
+}
+
+fn registry(args: Vec<str>)
+        needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Env, std.tasks.Tasks }
+        fails { Failure, std.sys.IoError } {
+    let cargo = args[0] == "cargo"
+    if !cargo && (args[0] != "pnpm" || args.len() < 2) {
+        fail Failure { message: "expected cargo or pnpm with install command" }
+    }
+    std.sys.Fs.create_dir(PACKAGE_DIR)?
+    let files = if cargo { cargo_files()? } else { npm_files()? }
+    let port: u16 = if cargo { 46252 } else { 46251 }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let argv: Vec<str> = if cargo { ["cargo", "fetch"] } else { args.slice(1, args.len()) }
+    scope {
+        let server = fork { serve_registry(listener, files)? }
+        defer server.cancel()
+        package_command(argv, "")?
+    }
+    if cargo {
+        let .Some(home) = std.sys.Env.var("HOME") else { fail std.sys.io(.NotFound, "HOME") }
+        for file in ["config.toml", "credentials.toml"] {
+            let fd = std.sys.Fs.open("$home/.cargo/$file", .CreateNew)?
+            std.sys.Fs.close(move fd)?
+        }
+    }
+}
