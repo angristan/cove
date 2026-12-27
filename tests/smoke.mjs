@@ -48,11 +48,21 @@ function launch(args, { cwd = work, environment = env, timeout = 60_000, fd, she
         ready.resolve(null);
         return { code, signal, stdout, stderr };
     });
-    return { child, done, line: ready.promise };
+    return { child, done, line: ready.promise, timeout };
+}
+
+async function finish({ child, done, timeout }, ms = timeout) {
+    try {
+        return await within(done, ms, "Cove or its descendants did not close their pipes");
+    } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        child.stdout.destroy();
+        child.stderr.destroy();
+    }
 }
 
 async function run(args, options = {}) {
-    const result = await launch(args, options).done;
+    const result = await finish(launch(args, options));
     assert.equal(result.code, options.code ?? 0,
         `${args.join(" ")}: ${result.signal ?? result.code}\n${result.stdout}${result.stderr}`);
     if (options.error) assert.match(result.stderr, options.error);
@@ -72,7 +82,7 @@ async function within(promise, ms, message) {
 
 async function stop(job, signal = "SIGKILL") {
     job.child.kill(signal);
-    return within(job.done, 5000, "Cove or its descendants did not close their pipes");
+    return finish(job, 5000);
 }
 
 async function queued(pid, inode) {

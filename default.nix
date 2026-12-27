@@ -49,7 +49,7 @@ pkgs.runCommand "cove"
     cd project
     cp "$paths" config.blood
     cc -Wall -Wextra -Werror -UNDEBUG proxy.c ${./tests/dial.c} \
-      -Wl,--wrap=setsockopt,--wrap=connect -o "$TMPDIR/test-dial"
+      -Wl,--wrap=getaddrinfo,--wrap=setsockopt,--wrap=connect -o "$TMPDIR/test-dial"
     "$TMPDIR/test-dial"
     blood test --engine native
     blood check

@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
@@ -103,6 +104,30 @@ int64_t cove_request(char *buf, size_t size) {
 void cove_reject(void) {
     static const char denied[] = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
     send(0, denied, sizeof(denied) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+// Blood 0.0.23 limits DNS input to 253 bytes including the final dot.
+// Ask libc for IPv4 only and keep the absolute name even at maximum length.
+int64_t cove_resolve(const char *host, uint32_t *addresses, size_t capacity) {
+    char name[255];
+    size_t len = strlen(host);
+    if (!len || len > 253) return -1;
+    memcpy(name, host, len);
+    name[len] = '.';
+    name[len + 1] = '\0';
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *answers;
+    if (getaddrinfo(name, "443", &hints, &answers)) return -1;
+    size_t n = 0;
+    for (struct addrinfo *a = answers; a; a = a->ai_next) {
+        if (n == capacity || a->ai_family != AF_INET || a->ai_addrlen < sizeof(struct sockaddr_in)) {
+            freeaddrinfo(answers);
+            return -1;
+        }
+        addresses[n++] = ntohl(((struct sockaddr_in *)a->ai_addr)->sin_addr.s_addr);
+    }
+    freeaddrinfo(answers);
+    return n;
 }
 
 static int write_timeout(int fd, int seconds) {
