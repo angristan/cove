@@ -1,7 +1,37 @@
 # Recipes and troubleshooting
 
-These examples assume `cove` is on your `PATH` and you’re in a dedicated
-project directory. See the [quick start](../README.md#try-it).
+## First run
+
+From a directory where you can create a test project, start a shell with Cove:
+
+```sh
+nix shell github:angristan/cove
+```
+
+Cove includes Bash and [common Unix tools](../nix/runtime.nix) in every
+sandbox, so you can try it without requesting any packages. In that shell:
+
+```sh
+mkdir cove-demo && cd cove-demo
+
+# Write one file in the project and one in the temporary home.
+cove -- bash -c 'pwd > result.txt; touch "$HOME/marker"'
+
+# Start a second sandbox in the same project.
+cove -- bash -c 'cat result.txt; test ! -e "$HOME/marker" && echo "Fresh home"'
+# /workspace
+# Fresh home
+
+# The project file is also on the host.
+cat result.txt
+# /workspace
+```
+
+If you see `/workspace` and `Fresh home`, both sandboxes saw the same
+project but had separate home directories.
+
+If the example fails, check the [requirements](../README.md#try-it) and
+[troubleshooting table](#diagnose-a-failed-launch).
 
 ## Pick tools for one command
 
@@ -22,7 +52,9 @@ the executable in `/tmp`, so it disappears on exit.
 
 ## Downloads
 
-For a reviewed pnpm project with a lockfile, split installation from testing:
+`--packages nodejs,pnpm` supplies Node.js and pnpm. Run `pnpm install` to
+populate `node_modules` in the project. For a reviewed project with a
+lockfile, split installation from testing:
 
 ```sh
 cove --network --packages nodejs,pnpm -- \
@@ -89,14 +121,14 @@ use the state directory, you can remove obsolete pin directories under
 
 Use `--group demo` to give two commands a private `localhost`. Open two
 terminals in the same project directory. If you used the
-[quick start](../README.md#try-it), enter `nix shell github:angristan/cove`
+[first run example](#first-run), enter `nix shell github:angristan/cove`
 in the second terminal too.
 
 ```sh
 # Terminal 1: serve the current directory until you press Ctrl+C
 cove --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
 
-# Terminal 2: read the file created in the quick start
+# Terminal 2: read the file created in the first run example
 cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/result.txt
 # /workspace
 ```
