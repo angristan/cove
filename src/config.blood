@@ -15,9 +15,6 @@ fn config(key: str) -> str {
     if key == "NIX_BIN" { return "@NIX_BIN@" }
     if key == "NIXPKGS" { return "@NIXPKGS@" }
     if key == "PACKAGE" { return "@PACKAGE@" }
-    if key == "PYTHON" { return "@PYTHON@" }
-    if key == "PROXY" { return "@PROXY@" }
-    if key == "EGRESS" { return "@EGRESS@" }
     if key == "SOCAT" { return "@SOCAT@" }
     if key == "RELAY" { return "@RELAY@" }
     ""

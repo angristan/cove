@@ -7,7 +7,7 @@ struct Proxy {
 }
 
 // Closing the only pipe writer also handles SIGKILL of the launcher.
-// The Python helper removes its temporary socket directory on EOF.
+// The proxy removes its temporary socket directory on EOF.
 fn stop_proxy(proxy: Proxy) needs { Linux, std.sys.ProcSys } {
     close_fd(proxy.writer)
     let _status = try wait(proxy.pid)
@@ -41,7 +41,7 @@ priv fn spawn_proxy(state: str, writer: i32) -> Proxy needs { Linux, std.sys.Pro
     defer close_fd(control.read)
     errdefer close_fd(control.write)
     let pid = spawn(Child {
-        args: [config("PYTHON"), "-IB", config("PROXY"), config("EGRESS"), config("IP")],
+        args: ["/proc/self/exe", "__proxy"],
         cwd: state.clone(), input: control.read, output: writer,
     })?
     Proxy { pid, writer: control.write }
@@ -71,4 +71,23 @@ fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { 
         return
     }
     fail Failure { message: "sandbox relay did not start" }
+}
+
+// Bind relative to the private state directory so long state paths fit in
+// sockaddr_un. The launcher owns the only writer on the control pipe.
+fn serve_proxy() needs { Linux, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
+        fails { Failure, std.sys.IoError } {
+    let _term = std.sys.ProcSys.signal(std.os.SIGTERM, std.os.SIG_IGN)
+    let _int = std.sys.ProcSys.signal(std.os.SIGINT, std.os.SIG_IGN)
+    let _pipe = std.sys.ProcSys.signal(std.os.SIGPIPE, std.os.SIG_IGN)
+    let dir = "proxy-${Linux.pid()}-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    defer { let _ = try std.sys.Fs.remove(dir) }
+    let path = "$dir/connect"
+    let listener = std.sys.Unix.listen(path, 32)?
+    defer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Stdio.write_out("$path\n")?
+    if Linux.serve(listener.borrow().raw_fd()) != 0 { fail Failure { message: "proxy listener failed" } }
 }

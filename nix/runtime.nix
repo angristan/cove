@@ -41,9 +41,6 @@ in
     NIX_BIN = "${pkgs.nix}/bin";
     NIXPKGS = nixpkgs.outPath;
     PACKAGE = ./package.nix;
-    PYTHON = "${pkgs.python3}/bin/python3";
-    PROXY = ../network/proxy.py;
-    EGRESS = ../network/egress.py;
     SOCAT = "${pkgs.socat}/bin/socat";
     RELAY = pkgs.writeClosure [ pkgs.socat ];
   };

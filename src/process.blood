@@ -1,6 +1,11 @@
 namespace cove
 
 extern service Linux {
+    fn serve(listener: i32) -> i32 = "cove_serve";
+    fn request(mut buf: [u8]) -> i64 = "cove_request";
+    fn dial(address: u32, device: std.ffi.CStr) -> i32 = "cove_dial";
+    fn reject() = "cove_reject";
+    fn tunnel(upstream: i32) = "cove_tunnel";
     fn prepare() -> i32 = "cove_stdio";
     fn death_signal() -> i32 = "cove_pdeathsig";
     fn private_dir(path: std.ffi.CStr) -> i32 = "cove_private";

@@ -15,10 +15,10 @@ cove --packages bun -- bun test
 
 Cove puts Bun on the command’s `PATH`, mounts the current directory at
 `/workspace` and runs the tests offline. It leaves the host’s home directory
-and environment behind. Switch to Python on the next line:
+and environment behind. To test a Go project, change the package and command:
 
 ```sh
-cove --packages python3 -- python3 -m unittest
+cove --packages go -- go test ./...
 ```
 
 No project image, background service or per-project tool installation.
@@ -80,7 +80,7 @@ second terminal, enter `nix shell github:angristan/cove` too:
 
 ```sh
 # Terminal 1
-cove --group demo --packages python3 -- python3 -m http.server 8000 --bind 127.0.0.1
+cove --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
 
 # Terminal 2
 cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/greeting.txt

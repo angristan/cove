@@ -7,7 +7,7 @@ project directory. See the [quick start](../README.md#try-it).
 
 ```sh
 cove --packages nodejs,pnpm -- pnpm test
-cove --packages python3 -- python3 -m unittest
+cove --packages go -- go test ./...
 cove --packages gcc -- bash -ec 'gcc -O2 hello.c -o /tmp/hello && /tmp/hello'
 ```
 

@@ -1,0 +1,187 @@
+namespace cove
+
+// The client speaks CONNECT over the private Unix socket. Never forward the
+// request headers or resolve a destination a second time after checking it.
+@derive(Copy)
+priv struct Denied {}
+
+priv fn destination(line: str) -> str fails { Denied } {
+    let words = line.split(" ")
+    if words.len() != 3 || words[0] != "CONNECT" ||
+        (words[2] != "HTTP/1.1" && words[2] != "HTTP/1.0") { fail Denied {} }
+    let raw = words[1].strip_suffix(":443") catch { NotFound {} => fail Denied {} }
+    if raw.len() > 253 { fail Denied {} }
+    let name = std.text.ascii_lower_str(raw.strip_suffix(".") ?? raw)
+    let labels = name.split(".")
+    if labels.len() < 2 { fail Denied {} }
+    for part in labels {
+        if part.is_empty() || part.len() > 63 || part.starts_with("-") || part.ends_with("-") {
+            fail Denied {}
+        }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_alnum(part.byte(i)) && part.byte(i) != '-' { fail Denied {} }
+        }
+    }
+    for suffix in [".localhost", ".local", ".internal", ".lan", ".home", ".arpa", ".ts.net"] {
+        if name.ends_with(suffix) { fail Denied {} }
+    }
+    name
+}
+
+// Exclude non-global IPv4 space, including shared, documentation, benchmark,
+// multicast and reserved ranges. 192.0.0.9 and .10 are global anycast.
+priv fn public_v4(ip: std.sys.Ipv4Addr) -> bool {
+    let b = ip.octets()
+    let a = b[0]
+    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+    if a == 100 && b[1] >= 64 && b[1] <= 127 { return false }
+    if a == 169 && b[1] == 254 { return false }
+    if a == 172 && b[1] >= 16 && b[1] <= 31 { return false }
+    if a == 192 {
+        if b[1] == 168 { return false }
+        if b[1] == 0 && b[2] == 0 { return b[3] == 9 || b[3] == 10 }
+        if b[1] == 0 && b[2] == 2 { return false }
+    }
+    if a == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100)) { return false }
+    !(a == 203 && b[1] == 0 && b[2] == 113)
+}
+
+priv fn resolve_v4(host: str) -> std.sys.Ipv4Addr needs { std.sys.Dns } fails { Denied } {
+    let numeric = for i in 0..host.len() {
+        let c = host.byte(i)
+        if c != '.' && !std.text.is_ascii_digit(c) { break false }
+    } else { true }
+    if numeric {
+        let ip = std.sys.Ipv4Addr.parse(host) catch { _ => fail Denied {} }
+        if !public_v4(ip) { fail Denied {} }
+        return ip
+    }
+
+    // Use an absolute name to avoid DNS search domains. Only IPv4 answers
+    // are eligible, and a single non-public IPv4 answer disqualifies the set.
+    let answers = std.sys.Dns.resolve("$host.") catch { _ => fail Denied {} }
+    let first: Option<std.sys.Ipv4Addr> = .None
+    for answer in answers {
+        let addr = std.sys.IpAddr.parse(answer) catch { _ => fail Denied {} }
+        if addr is .V4(ip) {
+            if !public_v4(ip) { fail Denied {} }
+            if first.is_none() { first = .Some(ip) }
+        }
+    }
+    let .Some(ip) = first else { fail Denied {} }
+    ip
+}
+
+@derive(std.Json, std.Eq)
+priv struct Route {
+    dev: str
+    gateway: str
+    @std.Json(rename: "type")
+    kind: str = "unicast"
+}
+
+priv fn one_route(text: str) -> Route fails { Denied } {
+    let rows = std.json.decode<Vec<Route>>(text) catch { _ => fail Denied {} }
+    if rows.len() != 1 || rows[0].kind != "unicast" || rows[0].gateway.is_empty() { fail Denied {} }
+    rows[0].clone()
+}
+
+priv fn route(args: Vec<str>) -> Route needs { std.sys.Process } fails { Denied } {
+    let cmd = std.sys.command(config("IP"))
+    cmd.args = ["-j", "-4", "route"]
+    add(mut cmd.args, args)
+    cmd.timeout_ns = 3000000000
+    let result = std.sys.Process.run(cmd) catch { _ => fail Denied {} }
+    one_route(result.stdout)?
+}
+
+priv fn check_routes(base: Route, unbound: Route, bound: Route) fails { Denied } {
+    if unbound != base || bound != base { fail Denied {} }
+}
+
+priv fn uplink(address: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Denied } {
+    let base = route(["show", "default"])?
+    let dev = base.dev
+    if !dev.starts_with("en") || !(std.sys.Fs.exists("/sys/class/net/$dev/device") ?? false) { fail Denied {} }
+    let query: Vec<str> = ["get", address.clone(), "ipproto", "tcp", "dport", "443"]
+    // Policy routing can change when a socket is bound to an interface.
+    let unbound = route(query)?
+    add(mut query, ["oif", dev.clone()])
+    check_routes(base, unbound, route(query)?)?
+    dev.clone()
+}
+
+priv fn upstream(line: str) -> i32 needs { Linux, std.sys.Dns, std.sys.Process, std.sys.Fs } fails { Denied } {
+    let host = destination(line)?
+    let ip = resolve_v4(host)?
+    let dev = uplink(ip.text())?
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(dev) catch { _ => fail Denied {} }
+        let fd = Linux.dial(ip.bits(), name)
+        if fd < 0 { fail Denied {} }
+        fd
+    }
+}
+
+// One process per connection. Only the worker sees the untrusted request.
+fn serve_connect() needs { Linux, std.sys.Dns, std.sys.Process, std.sys.Fs } {
+    let bytes = Vec.filled<u8>(8192, 0)
+    let n = Linux.request(mut bytes)
+    if n > 0 {
+        if (try std.text.from_utf8_slice(bytes[0..n.to_u64()])) is .Ok(line) {
+            if (try upstream(line)) is .Ok(fd) {
+                Linux.tunnel(fd)
+                close_fd(fd)
+                return
+            }
+        }
+    }
+    Linux.reject()
+}
+
+test "CONNECT authority requires a qualified name and port 443" {
+    assert destination("CONNECT ExAmple.ORG.:443 HTTP/1.1")? == "example.org"
+    for line in [
+        "GET example.org:443 HTTP/1.1", "CONNECT example.org:80 HTTP/1.1",
+        "CONNECT localhost:443 HTTP/1.0", "CONNECT host.LOCAL.:443 HTTP/1.1",
+        "CONNECT foo.ts.net:443 HTTP/1.1", "CONNECT a..b:443 HTTP/1.0",
+        "CONNECT a.b:443 HTTP/1.1 extra", "CONNECT user@example.org:443 HTTP/1.1",
+    ] { assert (try destination(line)).is_err() }
+}
+
+test "reject private and mixed IPv4 responses and pin the first public answer" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("example.test.", ["1.1.1.1", "10.1.2.3"])
+        assert (try resolve_v4("example.test")).is_err()
+        std.sys.DnsTable.set("example.test.", ["::1"])
+        assert (try resolve_v4("example.test")).is_err()
+        std.sys.DnsTable.set("example.test.", ["2001:db8::1", "1.1.1.1", "8.8.8.8"])
+        assert resolve_v4("example.test")?.text() == "1.1.1.1"
+        for addr in ["127.1", "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1",
+            "169.254.1.1", "172.31.0.1", "192.0.0.8", "192.0.2.1", "192.168.1.1",
+            "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.1.1.1", "255.255.255.255"] {
+            assert (try resolve_v4(addr)).is_err()
+        }
+        assert resolve_v4("192.0.0.9")?.text() == "192.0.0.9"
+    }
+}
+
+test "both destination routes must use the default device and gateway" {
+    let base = Route { dev: "en0", gateway: "192.168.1.1" }
+    check_routes(base, base, base)?
+    for bad in [Route { dev: "tailscale0", gateway: "192.168.1.1" },
+        Route { dev: "en0", gateway: "192.168.1.2" }] {
+        assert (try check_routes(base, bad, base)).is_err()
+        assert (try check_routes(base, base, bad)).is_err()
+    }
+}
+
+test "ip must return one unicast route with a gateway" {
+    let base = one_route(r#"[{"dev":"en0","gateway":"192.168.1.1","flags":[]}]"#)?
+    assert base == Route { dev: "en0", gateway: "192.168.1.1" }
+    for text in ["[]", "invalid", r#"[{"dev":"en0"}]"#, r#"[{"dev":"en0","gateway":""}]"#,
+        r#"[{"dev":"en0","gateway":"192.168.1.1","type":"local"}]"#,
+        r#"[{"dev":"en0","gateway":"a"},{"dev":"en0","gateway":"b"}]"#] {
+        assert (try one_route(text)).is_err()
+    }
+}

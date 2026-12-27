@@ -65,12 +65,14 @@ workspace identity, state directory and group mode must match. A launcher
 holds a kernel lock while it belongs to a group. The last member leaving
 releases the network, so there’s no service to shut down separately.
 
-`--network` instead starts a temporary host proxy. A relay inside the
-sandbox accepts CONNECT requests on loopback. The proxy checks the destination
-and route before opening a connection. It can see the destination but does
-not inspect the data traveling through the tunnel. See the [limits](recipes.md#downloads).
+`--network` starts a temporary copy of Cove as a host proxy. A relay inside
+the sandbox forwards CONNECT requests from loopback to a private Unix socket.
+The proxy runs up to 32 workers. Each checks the destination and both routes
+(with and without an interface binding), then connects to the validated IPv4
+address through the physical interface. The proxy does not inspect tunnel
+traffic. See the [limits](recipes.md#downloads).
 
-[Landlock rules](../src/landlock.blood) · [Group lifetime](../src/group.blood) · [Proxy policy](../network/egress.py)
+[Landlock rules](../src/landlock.blood) · [Group lifetime](../src/group.blood) · [Proxy policy](../src/egress.blood)
 
 ## 4. Return the result
 
