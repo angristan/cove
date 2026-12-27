@@ -42,21 +42,6 @@ priv fn state_boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process } fails {
         shell: r#"unset SANDBOX_STATE; export HOME="$PWD/../home" XDG_STATE_HOME=relative; exec "$@""#, short: true,
     })?
     check(std.sys.Fs.stat("${s.root}/home/.local/state/dogrun/cache")?.kind is .Dir, "missing default cache")?
-    // Older installations keep their Nix roots, shared cache and lock paths.
-    let base = "${s.root}/upgrade"
-    let upgrade = Options {
-        shell: r#"unset SANDBOX_STATE; export XDG_STATE_HOME="${PWD%/*}/upgrade"; exec "$@""#,
-    }
-    std.sys.Fs.create_dir(base)?
-    std.sys.Fs.rename("${s.root}/home/.local/state/dogrun", "$base/cove")?
-    // A cache-only installation predating the unified layout.
-    std.sys.Fs.rename("$base/cove/shared", "$base/previous")?
-    std.sys.write_text("$base/cove/cache/sentinel", "retained")?
-    let cached = expect(s, ["--", "cat", "/cache/sentinel"], upgrade)?
-    check(cached == "retained" && !std.sys.Fs.exists("$base/dogrun")?, "split existing Cove state")?
-    let _ = expect(s, ok, Options { shell: r#"export SANDBOX_STATE="${PWD%/*}/upgrade/dogrun"; exec "$@""# })?
-    let _ = expect(s, ["--", "test", "!", "-e", "/cache/sentinel"], upgrade)?
-    check(text("$base/cove/cache/sentinel")? == "retained", "modified old cache")?
     std.sys.Fs.symlink(s.other, "${s.work}/alias")?
     let _ = expect(s, ok, Options {
         shell: r#"export SANDBOX_STATE="$PWD/alias/state"; exec "$@""#, code: 125,

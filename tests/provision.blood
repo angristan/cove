@@ -93,18 +93,6 @@ priv fn provisioning(s: Suite)
     let _ = run(s, version)?
     let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
     check(restored.kind is .Dir, "missing restored GC root")?
-    // A Cove user who only ran --no-cache still has registered tool roots.
-    let legacy = "${s.root}/tool-only/cove"
-    let _ = expect(s, ["--no-cache", "--packages", "nodejs", "--", "node", "-v"], Options {
-        shell: r#"export SANDBOX_STATE="${PWD%/*}/tool-only/cove"; exec "$@""#,
-    })?
-    let old = node_dir(legacy)?
-    backdate("$old/paths", 31)?
-    let preview = expect(s, ["gc", "--dry-run"], Options {
-        short: true, shell: r#"unset SANDBOX_STATE; export XDG_STATE_HOME="${PWD%/*}/tool-only"; exec "$@""#,
-    })?
-    check(preview.contains(old) && std.sys.Fs.exists("$old/root")? &&
-        !std.sys.Fs.exists("${s.root}/tool-only/dogrun")?, "lost tool-only Cove state")?
     std.sys.Stdio.write_out("ok: cold provisioning queue, warm launch and GC root recovery\n")?
 }
 

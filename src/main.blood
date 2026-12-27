@@ -20,19 +20,7 @@ priv fn private_dir(path: str) needs { Linux, std.os.Libc, std.sys.Fs } fails { 
     }
 }
 
-priv fn default_state(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join(base, "dogrun")
-    if std.sys.Fs.exists(path)? { return path }
-    // Nix registers roots by absolute path. Keep existing locks and roots in place.
-    let old = std.path.join(base, "cove")
-    if (std.sys.Fs.exists("$old/cache.lock")? && std.sys.Fs.exists("$old/cache")?) ||
-            (std.sys.Fs.exists("$old/provision.lock")? && std.sys.Fs.exists("$old/tools")?) {
-        return old
-    }
-    path
-}
-
-priv fn state_path(home: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
     // An invalid override must never select the shared default cache.
     if std.sys.Env.var_bytes("SANDBOX_STATE") is .Some(raw) {
         return raw.to_str() catch {
@@ -43,9 +31,9 @@ priv fn state_path(home: str) -> str needs { std.sys.Env, std.sys.Fs } fails { F
         let base = raw.to_str() catch {
             std.Malformed { .. } => fail Failure { message: "expected a UTF-8 XDG_STATE_HOME path" }
         }
-        if base.starts_with("/") { return default_state(base)? }
+        if base.starts_with("/") { return std.path.join(base, "dogrun") }
     }
-    default_state("$home/.local/state")?
+    "$home/.local/state/dogrun"
 }
 
 priv fn state_dir(work: Option<str>) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {

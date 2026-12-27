@@ -147,13 +147,6 @@ Without `SANDBOX_STATE`, Dogrun uses `$XDG_STATE_HOME/dogrun` if `XDG_STATE_HOME
 is an absolute path. Otherwise it uses `~/.local/state/dogrun`. Changing the
 state directory leaves existing caches and roots in their original location.
 
-**Upgrading from Cove?** If the new default directory is absent, Dogrun
-reuses the adjacent `cove` directory when it finds a cache or tool
-directory with its corresponding lock file. This keeps registered Nix
-roots and locks at their original paths. If both directories exist, Dogrun
-uses `dogrun`. Check the path with `dogrun cache info` before cleaning.
-An explicit `SANDBOX_STATE` always takes precedence.
-
 **Older cache layouts:** Stop older commands using this state directory first.
 The first cached run takes an exclusive lock and renames tool directories
 from `shared/` back into `cache/` without copying them. It also recovers
