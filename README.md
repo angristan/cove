@@ -53,7 +53,14 @@ VM for untrusted code.
 
 ## What crosses the boundary?
 
-![The project is writable, Bun and its libraries are read-only, and the host home and network are unavailable by default.](docs/boundary.svg)
+```text
+Host                       Sandbox
+
+Current directory  <--->   /workspace      (read/write)
+Bun and libraries  ---->   /nix/store/...  (read-only)
+$HOME and /tmp     --x--   /home/dev, /tmp (fresh each run)
+Network            --x--   Offline by default
+```
 
 `--packages bun` selects a tool from [pinned nixpkgs](flake.lock). The first
 time, host Nix may download or build it, even for an offline command. Cove
