@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv fn cache_directory(root: str, path: str) -> bool needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     let dir = root.clone()

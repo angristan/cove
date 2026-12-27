@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv fn root_name(name: str) -> bool {
     name == "root" || name.starts_with("root-")

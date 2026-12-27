@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv layer TestDial(deny: bool, interrupt: bool): Dial {
     fn device(fd: i32, level: i32, option: i32, name: std.ffi.CStr, length: u32) fails { std.os.Errno } {

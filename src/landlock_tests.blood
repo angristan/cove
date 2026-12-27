@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 test "Linux Landlock rule layouts" {
     assert std.mem.size_of<Ruleset>() == 24

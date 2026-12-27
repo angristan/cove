@@ -1,6 +1,6 @@
 Package {
-    name: "cove"
-    entry: "cove.main"
+    name: "dogrun"
+    entry: "dogrun.main"
     ffi: Ffi {
         symbols: [
             "getuid", "getgid", "getpid", "getppid", "umask",

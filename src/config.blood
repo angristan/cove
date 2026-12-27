@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 // Nix substitutes trusted paths at build time.
 priv fn config(key: str) -> str {

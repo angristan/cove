@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv const SYS_LANDLOCK_CREATE_RULESET: i64 = 444
 priv const SYS_LANDLOCK_ADD_RULE: i64 = 445

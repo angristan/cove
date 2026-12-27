@@ -1,35 +1,35 @@
-# What happens when you run `cove --packages bun -- bun test`?
+# What happens when you run `dogrun --packages bun -- bun test`?
 
 The two occurrences of `bun` have different jobs. The first names a Nix
-package. The second names the program Cove will look up **inside** the sandbox.
+package. The second names the program Dogrun will look up **inside** the sandbox.
 
 ```text
-cove   --packages bun   --   bun test
-       └─ tools ────┘        └─ command and arguments
+dogrun   --packages bun   --   bun test
+         └─ tools ────┘        └─ command and arguments
 ```
 
 ## 1. Find the tools on the host
 
-Cove looks for a manifest keyed by the nixpkgs revision, the platform-specific
+Dogrun looks for a manifest keyed by the nixpkgs revision, the platform-specific
 package selection recipe and the name `bun`. The manifest lists the paths
 in the Nix store that Bun needs to run. Nix calls that set the *runtime closure*.
 
 On a cache miss, the launcher asks Nix to build the package’s binary output.
 Nix can reuse a local result, fetch it from a binary cache or build it locally.
-Cove records the closure and keeps a garbage collection root so Nix retains
+Dogrun records the closure and keeps a garbage collection root so Nix retains
 the files. Missing tools queue behind one provisioning lock per state directory.
 A build can still use multiple cores.
 
-On a hit, Cove checks the root and reads the manifest. It can start the sandbox
+On a hit, Dogrun checks the root and reads the manifest. It can start the sandbox
 without invoking Nix, even while another package is being built. Multiple
 projects use the same store files. Each launcher holds a shared lock on
 every requested tool from lookup through command exit. This lock is
 independent of `/cache`.
 
-[`cove gc`](recipes.md#release-unused-nix-tools) tries each tool’s lock
+[`dogrun gc`](recipes.md#release-unused-nix-tools) tries each tool’s lock
 exclusively and skips busy tools. It checks the manifest timestamp under
 the lock. If provisioning stopped after Nix created the root but before
-Cove wrote a manifest, GC uses the link’s own timestamp. The lock file
+Dogrun wrote a manifest, GC uses the link’s own timestamp. The lock file
 stays in place so waiting launchers keep using the same inode.
 
 [Package selection](../nix/package.nix) · [Provisioning and mounts](../src/packages.blood) · [Garbage collection](../src/gc.blood)
@@ -50,29 +50,29 @@ Nix binaries use to find their libraries.
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
 
 Bash, coreutils, grep, sed, awk, findutils, diffutils, tar, gzip and CA
-certificates form the [base environment](../nix/runtime.nix). Cove also
+certificates form the [base environment](../nix/runtime.nix). Dogrun also
 provides `/bin/sh`, `/usr/bin/env` and the conventional glibc loader path
 for the host architecture. It preserves `TERM` when set and adds the
 requested tools’ `bin` directories to `PATH` in the order listed.
 
-Cove masks the top-level `.git` entry so the command can’t use it to update
+Dogrun masks the top-level `.git` entry so the command can’t use it to update
 the host’s index. Nested repositories, ignored files, hard links and build
 outputs still matter. Treat the entire directory as writable input. Check
 changes before running anything from it on the host.
 
 ### How concurrent writes work
 
-Cove holds a shared lock for the lifetime of each cached command by default.
+Dogrun holds a shared lock for the lifetime of each cached command by default.
 All commands using the same state directory see each other’s writes to
 `/cache` immediately, regardless of `--packages` or `--network`. Tools must
 coordinate their own writes.
 
-With `--packages cargo`, Cove links `~/.cargo/registry` to
+With `--packages cargo`, Dogrun links `~/.cargo/registry` to
 `/cache/cargo-registry` and shares Cargo’s `.package-cache` and
 `.package-cache-mutate` lock files across cached runs. Cargo’s configuration,
 credentials and Git checkouts stay in the temporary home.
 
-`--cache-write` takes an exclusive lock on the same cache. Cove briefly
+`--cache-write` takes an exclusive lock on the same cache. Dogrun briefly
 retries a busy lock before reporting `sandbox cache busy`. On first use,
 concurrent launches wait for one process to finish setting up the cache.
 `--no-cache` skips the lock and uses a private, empty tmpfs at `/cache`.
@@ -82,7 +82,7 @@ concurrent launches wait for one process to finish setting up the cache.
 ## 3. Restrict the process and start Bun
 
 The command runs as `dev` in its own view of the process tree. After setting
-up the mounts, Cove applies [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+up the mounts, Dogrun applies [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
 rules to the workload and its descendants. They limit file writes, socket
 access and signals. By default even a connection to `127.0.0.1` is denied.
 
@@ -91,7 +91,7 @@ workspace identity, state directory and group mode must match. A launcher
 holds a kernel lock while it belongs to a group. The last member leaving
 releases the network, so there’s no service to shut down separately.
 
-`--network` starts a temporary copy of Cove as a host proxy. A relay inside
+`--network` starts a temporary copy of Dogrun as a host proxy. A relay inside
 the sandbox forwards CONNECT requests from loopback to a private Unix socket.
 The proxy runs up to 32 workers. Each asks Linux how it would reach the
 validated IPv4 address on TCP port 443, then repeats the lookup with the
@@ -105,21 +105,21 @@ address. The proxy does not inspect tunnel traffic. See the
 
 ## 4. Return the result
 
-Cove passes the command’s exit code back to the caller. A signal normally
+Dogrun passes the command’s exit code back to the caller. A signal normally
 produces `128 + signal number`. Launcher errors use `125` and print a
-`cove:` diagnostic. A program can also return `125` itself.
+`dogrun:` diagnostic. A program can also return `125` itself.
 
-The temporary mounts disappear. The next `cove` command starts with a fresh
+The temporary mounts disappear. The next `dogrun` command starts with a fresh
 home, but the project still contains whatever Bun wrote. This includes
 `node_modules` and any generated scripts.
 
 ## Where the boundary ends
 
-Cove is designed for development work you trust. It shares the host kernel,
+Dogrun is designed for development work you trust. It shares the host kernel,
 inherits the caller’s resource limits and leaves standard input, output and
 error connected. It sets no CPU, memory or disk quota. Shell expansion and
 redirection happen on the host unless you explicitly run a shell inside
-Cove. For example, `cove -- echo hello > file` opens `file` on the host.
+Dogrun. For example, `dogrun -- echo hello > file` opens `file` on the host.
 
 Host Nix provisions tools before the sandbox starts. A command with network
 access can send out project files and cache contents, including logs. Any

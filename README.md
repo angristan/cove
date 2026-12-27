@@ -1,33 +1,33 @@
 <p align="center">
-  <img src="docs/cove.svg" width="128" height="128" alt="">
+  <img src="docs/dogrun.svg" width="128" height="128" alt="">
 </p>
 
-<h1 align="center">Cove</h1>
+<h1 align="center">Dogrun</h1>
 
-Cove runs builds and tests in a fresh Linux sandbox with the tools you
+Dogrun runs builds and tests in a fresh Linux sandbox with the tools you
 choose on the command line.
 
 When you run `bun test` in your shell, the tests can read `~/.ssh`, inherit
-exported API tokens and reach your local database. With Cove, they get
+exported API tokens and reach your local database. With Dogrun, they get
 your project, a [shared cache](#caching), a temporary home and a clean
 environment. They run
 **offline by default**. Add [`--network`](#internet-access) for internet access.
 
 ```sh
 # In a JavaScript project
-cove --packages bun -- bun test
+dogrun --packages bun -- bun test
 
 # In a Go project
-cove --packages go -- go test ./...
+dogrun --packages go -- go test ./...
 ```
 
 `--packages` selects the tools. The command after `--` runs in the sandbox.
-You can switch toolchains without building an image, running a Cove daemon
+You can switch toolchains without building an image, running a Dogrun daemon
 or adding a Nix file to your repository.
 
 **Your project stays writable.** If the tests write a coverage report, you
 keep it. If they delete a file, it stays deleted. Use a checkout without
-secrets: Cove hides the top-level `.git` entry, but `.env` is still visible.
+secrets: Dogrun hides the top-level `.git` entry, but `.env` is still visible.
 
 ## How it works
 
@@ -47,13 +47,13 @@ Shared cache <------------------>  /cache          (read/write)  |
 
 - **[Nix](https://nixos.org/manual/nix/stable/introduction)** is the package
   manager. It can download Bun and its libraries on the host before the
-  sandbox starts. Cove remembers where they are, so the next run can
+  sandbox starts. Dogrun remembers where they are, so the next run can
   skip Nix even in a different project.
 - **[Bubblewrap](https://github.com/containers/bubblewrap)** is a Linux
   sandboxing tool. It mounts your project at `/workspace`, clears the
   environment and gives the command its own home, process tree and network.
 - **[Landlock](https://docs.kernel.org/userspace-api/landlock.html)** is a
-  Linux kernel feature. Cove uses it to restrict which files the command
+  Linux kernel feature. Dogrun uses it to restrict which files the command
   can write and which sockets it can connect to. Child processes inherit
   these rules.
 
@@ -64,30 +64,30 @@ your project. Programs can talk to the database through that path without
 using the network. Bubblewrap shares the directory, so the socket is visible.
 Landlock blocks the connection while still allowing writes to `coverage/`.
 
-## When to use Cove
+## When to use Dogrun
 
 | Tool | Good fit |
 | --- | --- |
 | `nix shell` | You need extra tools in a shell with normal access to your machine. |
-| **Cove** | You want to isolate a build or test while working directly in your checkout. |
+| **Dogrun** | You want to isolate a build or test while working directly in your checkout. |
 | Docker | You want to run the same container image you deploy to production. |
-| Virtual machine | You need a separate kernel for untrusted code. Cove shares the host kernel. |
+| Virtual machine | You need a separate kernel for untrusted code. Dogrun shares the host kernel. |
 
 ## Try it
 
-Start a Nix shell with Cove in an empty directory. Bash is included in
+Start a Nix shell with Dogrun in an empty directory. Bash is included in
 every sandbox, so this example needs no `--packages`:
 
 ```sh
-nix shell github:angristan/cove
-cove -- bash -c 'pwd; echo "$HOME"'
+nix shell github:angristan/dogrun
+dogrun -- bash -c 'pwd; echo "$HOME"'
 # /workspace
 # /home/dev
 ```
 
 Run as a regular user on Linux with [Nix](https://nixos.org/download/)
 (`nix-command` and `flakes`), unprivileged user namespaces and
-Landlock ABI 10+. Cove builds for x86-64 and ARM64 (experimental).
+Landlock ABI 10+. Dogrun builds for x86-64 and ARM64 (experimental).
 See the [CPU requirements](docs/development.md).
 
 ## Internet access
@@ -96,10 +96,10 @@ Use `--network` for the command that needs it. The next command runs
 offline again unless you repeat the flag.
 
 ```sh
-cove --network --packages curl -- curl -I https://example.com
+dogrun --network --packages curl -- curl -I https://example.com
 ```
 
-Cove sets `HTTPS_PROXY` for tools like curl. Direct connections stay
+Dogrun sets `HTTPS_PROXY` for tools like curl. Direct connections stay
 blocked. The proxy allows connections to public IPv4 addresses on port 443
 through a default gateway on the host. Wi-Fi, Ethernet and virtual
 interfaces work without specifying a device name.
@@ -118,14 +118,14 @@ Commands can run concurrently. Tools must coordinate their own writes. Use
 for an empty, temporary cache. Neither flag affects project files or Nix tools.
 
 ```sh
-cove cache info           # Show package cache size and location
-cove cache clean          # Empty the shared package cache
-cove gc --dry-run         # Preview which Nix tools a 30-day cutoff would release
-cove gc --older-than 30d  # Release Nix tools idle for over 30 days
+dogrun cache info           # Show package cache size and location
+dogrun cache clean          # Empty the shared package cache
+dogrun gc --dry-run         # Preview which Nix tools a 30-day cutoff would release
+dogrun gc --older-than 30d  # Release Nix tools idle for over 30 days
 ```
 
 GC skips active tools. Nix can reclaim unused store paths on its next
-collection. Cove provisions released tools again on demand.
+collection. Dogrun provisions released tools again on demand.
 See [cache cleanup](docs/recipes.md#clear-a-shared-cache),
 [tool retention](docs/recipes.md#release-unused-nix-tools) and the
 [pnpm install example](docs/recipes.md#downloads).

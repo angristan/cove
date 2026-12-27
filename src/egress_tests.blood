@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 test "CONNECT authority requires a qualified name and port 443" {
     assert destination("CONNECT ExAmple.ORG.:443 HTTP/1.1")? == "example.org"

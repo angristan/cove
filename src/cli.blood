@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv struct Failure {
     message: str
@@ -54,11 +54,11 @@ priv struct Options {
 
 priv fn usage() -> str {
     std.text.join([
-        "cove [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
-        "cove cache info           Show disk usage of the shared package cache.",
-        "cove cache clean          Empty the shared package cache with exclusive access.",
-        "cove gc --older-than 30d  Release inactive Nix toolchains older than the given number of days.",
-        "cove gc --dry-run         Preview releases and last requests (default 30d; override with --older-than).",
+        "dogrun [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
+        "dogrun cache info           Show disk usage of the shared package cache.",
+        "dogrun cache clean          Empty the shared package cache with exclusive access.",
+        "dogrun gc --older-than 30d  Release inactive Nix toolchains older than the given number of days.",
+        "dogrun gc --dry-run         Preview releases and last requests (default 30d; override with --older-than).",
         "",
         "Mount the current directory read-write at /workspace with a disposable HOME.",
         "--packages       Select pinned nixpkgs attributes by dotted path. Host Nix may fetch or build tools even offline.",

@@ -13,7 +13,8 @@
     in
     {
       packages = eachSystem (system: {
-        default = import ./. { inherit nixpkgs system; };
+        default = self.packages.${system}.dogrun;
+        dogrun = import ./. { inherit nixpkgs system; };
         smoke = import ./. {
           inherit nixpkgs system;
           smoke = true;

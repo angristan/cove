@@ -42,10 +42,10 @@ priv fn caches(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
 
 priv fn jekyll(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     std.sys.Fs.create_dir("${s.work}/site")?
-    std.sys.write_text("${s.work}/site/index.html", "---\n---\n{{ 'cove' | upcase }}\n")?
+    std.sys.write_text("${s.work}/site/index.html", "---\n---\n{{ 'dogrun' | upcase }}\n")?
     let _ = expect(s, ["--packages", "ruby,jekyll", "--", "jekyll", "build", "--source", "site",
         "--destination", "_site", "--disable-disk-cache"], Options { seconds: 600 })?
-    check(text("${s.work}/_site/index.html")?.trim() == "COVE", "wrong Liquid output")?
+    check(text("${s.work}/_site/index.html")?.trim() == "DOGRUN", "wrong Liquid output")?
     std.sys.Stdio.write_out("ok: pinned Jekyll renders Liquid offline\n")?
 }
 

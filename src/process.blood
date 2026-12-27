@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv fn pipe() -> (std.os.Fd, std.os.Fd) needs { std.sys.ProcSys } fails { Failure } {
     let pair = std.sys.PipePair { read: -1, write: -1 }

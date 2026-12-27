@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 // -xdev alone cannot detect a bind mount on the same filesystem.
 priv fn check_mounts(dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {

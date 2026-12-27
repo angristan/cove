@@ -39,7 +39,7 @@ priv fn interfaces(expected: Vec<str>) needs { std.sys.Fs } fails { Failure, std
 }
 
 priv fn browser() needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    interfaces(["cove0", "lo"])?
+    interfaces(["dogrun0", "lo"])?
     check(text("/proc/net/route")?.trim().lines().len() == 1, "unexpected IPv4 route")?
     for line in text("/proc/net/ipv6_route")?.lines() {
         let fields = std.text.split_whitespace(line)

@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 test "directory boundaries include the root and exclude prefix matches" {
     assert within("/work/a", "/work")

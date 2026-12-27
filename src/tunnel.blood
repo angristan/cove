@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 // Linux poll takes a pollfd pointer and a count, matching a Blood slice.
 // The control process watches up to 34 descriptors, beyond std.os.PollBatch.

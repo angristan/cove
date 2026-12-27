@@ -84,7 +84,7 @@ priv fn provisioning(s: Suite)
         stop(mut cold, std.sys.SIGKILL)?
         check(!std.sys.Fs.exists(root)?, "queued launch recreated a GC root")?
         // Simulate the disk state left by cancellation just after Nix
-        // recreates the link but before Cove replaces the old manifest.
+        // recreates the link but before Dogrun replaces the old manifest.
         std.sys.Fs.symlink(target, root)?
         let _ = expect(s, ["gc", "--older-than", "30d"], Options { short: true })?
         check(std.sys.Fs.exists(root)?, "GC removed a newly repaired root")?
@@ -93,6 +93,18 @@ priv fn provisioning(s: Suite)
     let _ = run(s, version)?
     let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
     check(restored.kind is .Dir, "missing restored GC root")?
+    // A Cove user who only ran --no-cache still has registered tool roots.
+    let legacy = "${s.root}/tool-only/cove"
+    let _ = expect(s, ["--no-cache", "--packages", "nodejs", "--", "node", "-v"], Options {
+        shell: r#"export SANDBOX_STATE="${PWD%/*}/tool-only/cove"; exec "$@""#,
+    })?
+    let old = node_dir(legacy)?
+    backdate("$old/paths", 31)?
+    let preview = expect(s, ["gc", "--dry-run"], Options {
+        short: true, shell: r#"unset SANDBOX_STATE; export XDG_STATE_HOME="${PWD%/*}/tool-only"; exec "$@""#,
+    })?
+    check(preview.contains(old) && std.sys.Fs.exists("$old/root")? &&
+        !std.sys.Fs.exists("${s.root}/tool-only/dogrun")?, "lost tool-only Cove state")?
     std.sys.Stdio.write_out("ok: cold provisioning queue, warm launch and GC root recovery\n")?
 }
 

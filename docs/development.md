@@ -1,4 +1,4 @@
-# Build and test Cove
+# Build and test Dogrun
 
 Use a regular account on Linux. The [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.25#readme)
 requires x86-64-v3 or an ARM64 CPU such as Graviton2 or the Raspberry Pi 5’s
@@ -9,18 +9,18 @@ suite also needs Bash, a kernel with Landlock ABI 10 or later, unprivileged
 user namespaces and dummy network interfaces.
 
 ```sh
-git clone https://github.com/angristan/cove.git
-cd cove
+git clone https://github.com/angristan/dogrun.git
+cd dogrun
 nix flake check
 nix build -L
-./result/bin/cove --help
+./result/bin/dogrun --help
 ```
 
 The [build](../default.nix) pins the Blood toolchain, generates the
 [configuration](../src/config.blood) with store paths, runs the native Blood
 tests, type checks and lints the package, then builds a release binary.
 The Blood tests cover the [proxy policy](../src/egress.blood) with local
-DNS and route fixtures. A [socket test](../src/dial_tests.blood) checks that Cove
+DNS and route fixtures. A [socket test](../src/dial_tests.blood) checks that Dogrun
 never connects if interface binding fails. The launcher calls libc and the
 Linux kernel through Blood’s foreign function interface. The compiler stays
 out of the sandbox.
@@ -28,26 +28,26 @@ out of the sandbox.
 For a quick check without a project, run a command from a fresh directory:
 
 ```sh
-cove="$PWD/result/bin/cove"
+dogrun="$PWD/result/bin/dogrun"
 demo=$(mktemp -d)
-(cd "$demo" && "$cove" -- bash -ec 'pwd; whoami')
+(cd "$demo" && "$dogrun" -- bash -ec 'pwd; whoami')
 rmdir "$demo"
 ```
 
 ## Integration tests
 
 ```sh
-nix run .#smoke -- ./result/bin/cove
+nix run .#smoke -- ./result/bin/dogrun
 ```
 
 Nix builds a separate [Blood test runner](../tests/main.blood). It copies
 itself into temporary workspaces to check file and socket isolation from
-inside Cove. On the host it checks provisioning, cancellation, argument
+inside Dogrun. On the host it checks provisioning, cancellation, argument
 handling, exit status, network groups and cache reuse across projects.
 It backdates manifests in temporary state to test GC, active tool locks
 and reprovisioning. Cache cleanup tests use the same temporary state.
 The runner uses [local registries](../tests/registry.blood) to test package
-downloads and offline installs. Cove provisions Node.js and pnpm inside
+downloads and offline installs. Dogrun provisions Node.js and pnpm inside
 the sandbox.
 
 Host Nix may download missing packages. The optional suite also provisions
@@ -58,9 +58,9 @@ It also runs a temporary Playwright spec to check visible text and
 `navigator.onLine` in Chromium:
 
 ```sh
-nix run .#smoke -- ./result/bin/cove --toolchains
+nix run .#smoke -- ./result/bin/dogrun --toolchains
 ```
 
 `nix flake check` builds the runner. Run the suite on the host where you
-intend to use Cove to verify that it allows the namespace and filesystem
+intend to use Dogrun to verify that it allows the namespace and filesystem
 operations needed at runtime.

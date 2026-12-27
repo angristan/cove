@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv const ENOEXEC: i32 = 8 // Linux asm-generic/errno-base.h
 
@@ -20,7 +20,19 @@ priv fn private_dir(path: str) needs { Linux, std.os.Libc, std.sys.Fs } fails { 
     }
 }
 
-priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
+priv fn default_state(base: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(base, "dogrun")
+    if std.sys.Fs.exists(path)? { return path }
+    // Nix registers roots by absolute path. Keep existing locks and roots in place.
+    let old = std.path.join(base, "cove")
+    if (std.sys.Fs.exists("$old/cache.lock")? && std.sys.Fs.exists("$old/cache")?) ||
+            (std.sys.Fs.exists("$old/provision.lock")? && std.sys.Fs.exists("$old/tools")?) {
+        return old
+    }
+    path
+}
+
+priv fn state_path(home: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Failure, std.sys.IoError } {
     // An invalid override must never select the shared default cache.
     if std.sys.Env.var_bytes("SANDBOX_STATE") is .Some(raw) {
         return raw.to_str() catch {
@@ -31,9 +43,9 @@ priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
         let base = raw.to_str() catch {
             std.Malformed { .. } => fail Failure { message: "expected a UTF-8 XDG_STATE_HOME path" }
         }
-        if base.starts_with("/") { return std.path.join(base, "cove") }
+        if base.starts_with("/") { return default_state(base)? }
     }
-    "$home/.local/state/cove"
+    default_state("$home/.local/state")?
 }
 
 priv fn state_dir(work: Option<str>) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
@@ -231,8 +243,8 @@ pub fn main() -> u8 {
         AddressInfo, std.Unsafe, SocketOptions } {
         provide { SystemResolver(MAX_ANSWERS), SystemDial } {
             launch() catch {
-                Failure { message } => { std.sys.Stdio.eprintln("cove: $message"); 125 },
-                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("cove: $path: ${kind.message()}"); 125 },
+                Failure { message } => { std.sys.Stdio.eprintln("dogrun: $message"); 125 },
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("dogrun: $path: ${kind.message()}"); 125 },
             }
         }
     }

@@ -123,7 +123,7 @@ priv fn ready(mut child: std.sys.IoChild, seconds: u64) -> str
     }
 }
 
-// Signal only Cove. Wait for descendants to close both pipes before checking
+// Signal only Dogrun. Wait for descendants to close both pipes before checking
 // cleanup. The caller owns an abort guard for the process group on failure.
 priv fn stop(mut child: std.sys.IoChild, signal: i32)
         needs { std.sys.Process, std.sys.Clock } fails { Failure, std.sys.IoError } {
@@ -135,7 +135,7 @@ priv fn stop(mut child: std.sys.IoChild, signal: i32)
     check(child.read_stdout_within(mut bytes, remaining(deadline)?)? == 0, "unexpected stdout during shutdown")?
     check(child.read_stderr_within(mut bytes, remaining(deadline)?)? == 0, "unexpected stderr during shutdown")?
     let .Some(status) = child.wait_within(remaining(deadline)?)? else {
-        fail Failure { message: "Cove did not exit after signal $signal" }
+        fail Failure { message: "Dogrun did not exit after signal $signal" }
     }
     if signal == std.sys.SIGKILL { check(status == .Signal(signal.to_u8()), "unexpected exit: $status")? }
 }

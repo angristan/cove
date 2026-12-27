@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 // The client speaks CONNECT over the private Unix socket. Never forward the
 // request headers or resolve a destination a second time after checking it.

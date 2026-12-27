@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 test "CONNECT reads only the first line and enforces the header limit" {
     provide { Socket, std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live } {

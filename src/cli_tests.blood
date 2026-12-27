@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 test "maintenance requires an explicit action and a positive age in days" {
     assert maintenance(["cache", "info"])? is .Info

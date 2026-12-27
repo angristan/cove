@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv fn older_than(modified: i64, now: i64, age: i64) -> bool {
     now >= std.i64.MIN + age && modified < now - age

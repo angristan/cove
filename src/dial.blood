@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 // Blood counts the trailing dot against its 253-byte limit. Replace this
 // libc lookup once the pinned resolver accepts 253-byte names plus the dot

@@ -2,23 +2,23 @@
 
 ## First run
 
-From a directory where you can create a test project, start a shell with Cove:
+From a directory where you can create a test project, start a shell with Dogrun:
 
 ```sh
-nix shell github:angristan/cove
+nix shell github:angristan/dogrun
 ```
 
-Cove includes Bash and [common Unix tools](../nix/runtime.nix) in every
+Dogrun includes Bash and [common Unix tools](../nix/runtime.nix) in every
 sandbox, so you can try it without requesting any packages. In that shell:
 
 ```sh
-mkdir cove-demo && cd cove-demo
+mkdir dogrun-demo && cd dogrun-demo
 
 # Write one file in the project and one in the temporary home.
-cove -- bash -c 'pwd > result.txt; touch "$HOME/marker"'
+dogrun -- bash -c 'pwd > result.txt; touch "$HOME/marker"'
 
 # Start a second sandbox in the same project.
-cove -- bash -c 'cat result.txt; test ! -e "$HOME/marker" && echo "Fresh home"'
+dogrun -- bash -c 'cat result.txt; test ! -e "$HOME/marker" && echo "Fresh home"'
 # /workspace
 # Fresh home
 
@@ -36,10 +36,10 @@ If the example fails, check the [requirements](../README.md#try-it) and
 ## Pick tools for one command
 
 ```sh
-cove --packages nodejs,pnpm -- pnpm test
-cove --packages go -- go test ./...
-cove --packages llvmPackages.clang -- clang --version
-cove --packages gcc -- bash -ec 'gcc -O2 hello.c -o /tmp/hello && /tmp/hello'
+dogrun --packages nodejs,pnpm -- pnpm test
+dogrun --packages go -- go test ./...
+dogrun --packages llvmPackages.clang -- clang --version
+dogrun --packages gcc -- bash -ec 'gcc -O2 hello.c -o /tmp/hello && /tmp/hello'
 ```
 
 Repeat `--packages` on each invocation. Use a nixpkgs attribute name or
@@ -59,9 +59,9 @@ populate `node_modules` in the project. For a reviewed project with a
 lockfile, split installation from testing:
 
 ```sh
-cove --network --packages nodejs,pnpm -- \
+dogrun --network --packages nodejs,pnpm -- \
   pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
-cove --packages nodejs,pnpm -- pnpm test
+dogrun --packages nodejs,pnpm -- pnpm test
 ```
 
 `--network` enables the proxy for the install. pnpm saves downloaded packages
@@ -75,26 +75,26 @@ enforce TLS. The workload cannot make direct DNS or outbound connections.
 Linux chooses the interface for each destination. You can have several
 default routes, for example when both Wi-Fi and Ethernet are connected.
 The selected interface and gateway must appear together in
-`ip -4 route show default`. Cove also checks that binding to the interface
+`ip -4 route show default`. Dogrun also checks that binding to the interface
 keeps the same route.
 
 If you get a `403`, check for a route without a gateway or a VPN that
-routes the destination through a different interface or gateway. Cove
+routes the destination through a different interface or gateway. Dogrun
 rejects the request instead of trying another interface. These checks
 apply to `--network`. Nix uses the host’s network to provision tools.
 
 ## Reuse a cache
 
-By default, Cove mounts `cache/` from the host state directory at `/cache`.
+By default, Dogrun mounts `cache/` from the host state directory at `/cache`.
 Every command using that state can read and change the entire cache,
 including logs, even across projects and with `--network`. Tools must coordinate
 their own concurrent writes. Use separate state directories for projects
 you trust differently.
 
-Everything under `/cache` persists regardless of `--packages`. Cove sets
+Everything under `/cache` persists regardless of `--packages`. Dogrun sets
 these paths so tools can reuse downloads and builds:
 
-| Setting | What uses it | Path inside Cove |
+| Setting | What uses it | Path inside Dogrun |
 | --- | --- | --- |
 | `XDG_CACHE_HOME` | Tools that follow the XDG cache convention | `/cache/xdg` |
 | `GOMODCACHE` | Go modules | `/cache/go` |
@@ -106,12 +106,12 @@ Go caches builds in `/cache/xdg/go-build` and Bun caches packages in
 `/cache/xdg/.bun/install/cache`. Tools that cache files in the temporary
 home may need an explicit path under `/cache`.
 
-With `--packages cargo`, Cove also shares the registry at
+With `--packages cargo`, Dogrun also shares the registry at
 `/cache/cargo-registry` and [Cargo’s lock files](how-it-works.md#how-concurrent-writes-work).
 `target/` stays in the project.
 
 Use `--cache-write` for [maintenance](#clear-a-shared-cache) or tools that
-need exclusive access. If the cache stays busy, Cove reports `sandbox cache
+need exclusive access. If the cache stays busy, Dogrun reports `sandbox cache
 busy`. `--no-cache` gives one command an empty, temporary `/cache` even
 while another has exclusive access.
 
@@ -119,16 +119,16 @@ With a `bun.lock` in your project, you can populate Bun’s cache once and
 install the same dependencies in another checkout offline:
 
 ```sh
-cove --network --packages bun -- bun install --frozen-lockfile --ignore-scripts
+dogrun --network --packages bun -- bun install --frozen-lockfile --ignore-scripts
 # In the other checkout:
-cove --packages bun -- bun install --offline --frozen-lockfile --ignore-scripts
+dogrun --packages bun -- bun install --offline --frozen-lockfile --ignore-scripts
 ```
 
 With a populated, private pnpm cache on the same filesystem as the project,
 you can request reflinks on filesystems such as Btrfs:
 
 ```sh
-cove --packages nodejs,pnpm -- \
+dogrun --packages nodejs,pnpm -- \
   pnpm install --offline --frozen-lockfile --ignore-scripts \
   --ignore-pnpmfile --package-import-method=clone
 ```
@@ -140,24 +140,31 @@ path outside the project. Use a private directory on a local filesystem.
 Set it consistently across terminals that need to share a network group.
 
 ```sh
-export SANDBOX_STATE="$HOME/.local/state/cove-project-a"
+export SANDBOX_STATE="$HOME/.local/state/dogrun-project-a"
 ```
 
-Without `SANDBOX_STATE`, Cove uses `$XDG_STATE_HOME/cove` if `XDG_STATE_HOME`
-is an absolute path. Otherwise it uses `~/.local/state/cove`. Changing the
+Without `SANDBOX_STATE`, Dogrun uses `$XDG_STATE_HOME/dogrun` if `XDG_STATE_HOME`
+is an absolute path. Otherwise it uses `~/.local/state/dogrun`. Changing the
 state directory leaves existing caches and roots in their original location.
 
-**Upgrading?** Stop older Cove commands using this state directory first.
+**Upgrading from Cove?** If the new default directory is absent, Dogrun
+reuses the adjacent `cove` directory when it finds a cache or tool
+directory with its corresponding lock file. This keeps registered Nix
+roots and locks at their original paths. If both directories exist, Dogrun
+uses `dogrun`. Check the path with `dogrun cache info` before cleaning.
+An explicit `SANDBOX_STATE` always takes precedence.
+
+**Older cache layouts:** Stop older commands using this state directory first.
 The first cached run takes an exclusive lock and renames tool directories
 from `shared/` back into `cache/` without copying them. It also recovers
 directories left in `shared.tmp/` by an interrupted migration. Use a separate
 state directory if you still need to run an older version.
 
-If a destination already contains files, Cove stops and reports both paths.
+If a destination already contains files, Dogrun stops and reports both paths.
 Move the destination aside and retry. Keep the copy until you’ve checked
 the restored cache.
 
-Run a cached command such as `cove -- true` to finish migration before
+Run a cached command such as `dogrun -- true` to finish migration before
 using `cache info` or `cache clean`. Both refuse an incomplete layout.
 
 ### Release unused Nix tools
@@ -165,8 +172,8 @@ using `cache info` or `cache clean`. Both refuse an incomplete layout.
 Preview the candidates first:
 
 ```sh
-cove gc --dry-run
-cove gc --older-than 7d --dry-run
+dogrun gc --dry-run
+dogrun gc --older-than 7d --dry-run
 ```
 
 The preview defaults to 30 days. It shows each eligible toolchain’s path
@@ -178,7 +185,7 @@ you’ve started using in the meantime stays available.
 To release tools, specify the age explicitly:
 
 ```sh
-cove gc --older-than 30d
+dogrun gc --older-than 30d
 ```
 
 Choose a positive whole number of days. This example releases tools whose
@@ -186,7 +193,7 @@ last recorded request was more than 30 days ago. It checks all nixpkgs
 revisions in the selected state directory, including old pins. It skips
 tools in use or waiting for provisioning, even with `--no-cache`.
 
-Cove records a request by updating the modification time of the tool’s
+Dogrun records a request by updating the modification time of the tool’s
 `paths` manifest at most once every 24 hours. The recorded time can lag
 the latest request by up to a day. A long-running server keeps its tools
 until it exits. Stop jobs launched by older versions before the first GC:
@@ -195,13 +202,13 @@ they don’t hold these locks, and their timestamps reflect provisioning.
 GC removes the selected manifests and Nix root links. It leaves `/cache`
 alone. Nix can reclaim store paths once nothing else references them.
 The next request provisions the tool again, which may require a download.
-Cove runs no background collection. To automate this, schedule the command
+Dogrun runs no background collection. To automate this, schedule the command
 as the same user with the same state directory before your usual Nix GC.
 
 ### Clear a shared cache
 
 ```sh
-cove cache info
+dogrun cache info
 ```
 
 Check the reported path before cleaning. The size is disk usage (`du -shx`).
@@ -209,7 +216,7 @@ Concurrent writes can change it, and shared files or snapshots can reduce
 the space you get back.
 
 ```sh
-cove cache clean
+dogrun cache clean
 ```
 
 This deletes **everything under `/cache`** for every project sharing this
@@ -221,8 +228,8 @@ Commands running with `--no-cache` can keep going.
 For selective cleanup, use a tool’s own command with exclusive access:
 
 ```sh
-cove --cache-write --packages go -- go clean -modcache
-cove --cache-write --packages nodejs -- npm cache clean --force
+dogrun --cache-write --packages go -- go clean -modcache
+dogrun --cache-write --packages nodejs -- npm cache clean --force
 ```
 
 For a single cold build, use `--no-cache` to leave saved data intact.
@@ -231,15 +238,15 @@ For a single cold build, use `--no-cache` to leave saved data intact.
 
 Use `--group demo` to give two commands a private `localhost`. Open two
 terminals in the same project directory. If you used the
-[first run example](#first-run), enter `nix shell github:angristan/cove`
+[first run example](#first-run), enter `nix shell github:angristan/dogrun`
 in the second terminal too.
 
 ```sh
 # Terminal 1: serve the current directory until you press Ctrl+C
-cove --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
+dogrun --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
 
 # Terminal 2: read the file created in the first run example
-cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/result.txt
+dogrun --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/result.txt
 # /workspace
 ```
 
@@ -255,15 +262,15 @@ dummy network interfaces.
 
 ```sh
 # Terminal 1
-cove --browser-group ui --packages nodejs,pnpm -- pnpm dev
+dogrun --browser-group ui --packages nodejs,pnpm -- pnpm dev
 
 # Terminal 2, same project directory
-cove --browser-group ui --packages nodejs,pnpm,playwright-browsers -- \
+dogrun --browser-group ui --packages nodejs,pnpm,playwright-browsers -- \
   pnpm exec playwright test
 ```
 
 The project’s Playwright client must match the browser revision in the
-pinned nixpkgs. Cove sets the browser path and font configuration. For
+pinned nixpkgs. Dogrun sets the browser path and font configuration. For
 offline UI tests, use `--group ui` on both commands. The two modes have
 independent networks, even with the same name.
 
@@ -271,7 +278,7 @@ independent networks, even with the same name.
 
 | Symptom | Check |
 | --- | --- |
-| `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Cove won’t silently reduce isolation. |
+| `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Dogrun won’t silently reduce isolation. |
 | Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces. Run as a regular user. |
 | `sandbox cache busy` | Migration, `cache clean` or `--cache-write` needs exclusive access. Stop other cached commands, retry later or use `--no-cache` for a temporary cache. |
 | `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |

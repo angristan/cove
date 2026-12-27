@@ -9,7 +9,7 @@
 }:
 let
   inherit (import ./nix/runtime.nix { inherit nixpkgs system; }) pkgs runtime;
-  name = if smoke then "cove-smoke" else "cove";
+  name = if smoke then "dogrun-smoke" else "dogrun";
   sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
     url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/ce933903670d402ed4b2dcd1040fa4c2501c8c09";

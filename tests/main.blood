@@ -10,8 +10,8 @@ priv fn suite(args: Vec<str>)
         needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
         fails { Failure, std.sys.IoError } {
     check(args.len() == 1 || (args.len() == 2 && args[1] == "--toolchains"),
-        "usage: cove-smoke /path/to/cove [--toolchains]")?
-    let tmp = std.r#test.TempDir.with_prefix("cove")?
+        "usage: dogrun-smoke /path/to/dogrun [--toolchains]")?
+    let tmp = std.r#test.TempDir.with_prefix("dogrun")?
     defer std.r#test.TempDir.close(move tmp)?
     let root = tmp.path()
     let env: Vec<str> = []
@@ -50,7 +50,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             if args.len() > 1 && args[0] == "--fixture" {
-                check(std.sys.Process.self_path()? == "/workspace/fixture", "run fixtures inside Cove")?
+                check(std.sys.Process.self_path()? == "/workspace/fixture", "run fixtures inside Dogrun")?
                 let guest = args.slice(1, args.len())
                 if guest[0] == "pnpm" || guest[0] == "cargo" || guest[0] == "bun" {
                     registry(guest)?

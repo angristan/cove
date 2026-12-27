@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv linear struct Proxy {
     pid: i32

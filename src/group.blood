@@ -1,4 +1,4 @@
-namespace cove
+namespace dogrun
 
 priv const NAMESPACES: i32 = 0x10000000 | 0x40000000 // CLONE_NEWUSER | CLONE_NEWNET
 priv const F_GETLK: i32 = 5
@@ -103,8 +103,8 @@ priv fn create_group(kind: GroupKind)
         // Chromium counts non-loopback interfaces. No peer or gateway.
         set_caps(1 << CAP_NET_ADMIN)?
         let _ = Linux.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_ADMIN.to_u64(), 0, 0)?
-        ip(["link", "add", "cove0", "up", "type", "dummy"])?
-        ip(["addr", "add", "192.0.2.1/32", "dev", "cove0"])?
+        ip(["link", "add", "dogrun0", "up", "type", "dummy"])?
+        ip(["addr", "add", "192.0.2.1/32", "dev", "dogrun0"])?
     }
 }
 

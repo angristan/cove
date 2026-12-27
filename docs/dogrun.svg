@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="510" height="510" viewBox="275 -114 510 510" role="img" aria-label="Dogrun">
+<g transform="rotate(-11 512 150)">
+<defs><path id="far" d="M561 124C544 39 402 74 395 -14C442 25 568 -15 591 113Z"/>
+<path id="collar" d="M491 170Q527 232 594 239L575 276Q491 260 453 196Z"/>
+<path id="head" d="M477 194C504 90 619 58 646 148C682 148 725 110 740 143C756 184 716 224 657 228C619 231 602 271 551 241C526 226 499 218 477 194Z"/>
+<path id="ear" d="M529 122C445 7 375 171 314 102C332 237 449 212 529 122Z"/>
+<path id="nose" d="M711 129C717 114 757 110 761 127C765 143 744 171 733 170C721 169 704 146 711 129Z"/>
+<path id="tongue" d="M616 220C664 223 699 281 662 298C634 311 610 248 595 217Z"/></defs>
+<g fill="#fff7da" stroke="#fff7da" stroke-width="31" stroke-linejoin="round" stroke-linecap="round">
+<use href="#far"/>
+<use href="#head"/><use href="#collar"/>
+<use href="#ear"/>
+<use href="#nose"/>
+<use href="#tongue"/></g>
+<use href="#far" fill="#211939"/>
+<path fill="#211939" d="M180 217L188 206L198 205L208 203L222 218L210 229L185 223Z"/>
+<use href="#tongue" fill="#ff5826"/>
+<use href="#head" fill="#ff5826"/>
+<path fill="#211939" d="M488 170Q527 232 594 239L575 276Q491 260 453 196Z"/>
+<path fill="#211939" d="M575 188Q626 234 716 204C642 245 593 239 575 188Z"/>
+<use href="#ear" fill="#211939"/>
+<path fill="#211939" d="M545 134C558 98 612 96 625 137C639 180 523 204 545 134Z"/>
+<path fill="#fff7da" d="M561 153C569 124 605 120 608 148C612 175 555 183 561 153Z"/>
+<path fill="#211939" d="M579 152C580 132 601 132 603 146C607 165 577 174 579 152Z"/>
+<use href="#nose" fill="#211939"/>
+<path fill="#211939" d="M616 225Q627 249 647 255Q630 241 627 223Z"/>
+</g></svg>
