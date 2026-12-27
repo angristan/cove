@@ -4,52 +4,23 @@
 
 <h1 align="center">Cove</h1>
 
-<p align="center">
-  Run a command in a Linux sandbox with tools from Nix.<br>
-  Keep your project files. Start with a fresh home. Go online only when you ask.
-</p>
+Cove runs builds, tests and development servers in a fresh Linux sandbox.
+Each command gets **your working directory**, the tools you request from
+Nix and a temporary home. The command runs **offline by default**.
 
 ```sh
 cove --packages bun -- bun test
-```
-
-Cove puts Bun on the command’s `PATH`, mounts the current directory at
-`/workspace` and runs the tests offline. It leaves the host’s home directory
-and environment behind. To test a Go project, change the package and command:
-
-```sh
+cove --packages nodejs,pnpm -- pnpm test
 cove --packages go -- go test ./...
 ```
 
-No project image, background service or per-project tool installation.
-[Cove’s launcher](src/main.blood) is written in [Blood](https://github.com/anomalyco/blood).
+List the tools after `--packages` and the command after `--`. You can switch
+toolchains without building an image, running a Cove daemon or adding a
+Nix file to your project.
 
-## Try it
-
-You need **x86-64 Linux** (x86-64-v3 CPU for the compiler), Nix with
-`nix-command` and `flakes`, unprivileged user namespaces, OverlayFS and
-**Landlock ABI 10 or later**. Run as a regular
-user. Cove refuses to start the workload if the kernel lacks the required
-Landlock support.
-
-Start in an empty directory. This example writes a file with Bun and reads it
-from a second sandbox without Bun:
-
-```sh
-nix shell github:angristan/cove
-```
-
-```sh
-mkdir cove-demo && cd cove-demo
-cove --packages bun -- bun -e 'await Bun.write("greeting.txt", "Hello from Cove!\n")'
-cove -- cat greeting.txt
-# Hello from Cove!
-```
-
-The file is also right there on the host. **Every command can change or
-delete files in the current directory**, including ignored files. Use a
-dedicated worktree without secrets. Cove shares your kernel. Use a disposable
-VM for untrusted code.
+Nix on the host may download or build missing tools **before** the sandbox
+starts. The examples above assume your project dependencies are already
+available.
 
 ## What crosses the boundary?
 
@@ -62,47 +33,94 @@ $HOME and /tmp     --x--   /home/dev, /tmp (fresh each run)
 Network            --x--   Offline by default
 ```
 
-`--packages bun` selects a tool from [pinned nixpkgs](flake.lock). The first
-time, host Nix may download or build it, even for an offline command. Cove
-records the store paths for Bun and its runtime dependencies. Subsequent
-commands reuse those paths directly. `--packages` does **not** install your
-project’s dependencies.
+**The command can change or delete your files.** A build that writes
+`/workspace/dist/` creates `dist/` in your current directory. Changes
+survive even if the command fails.
 
-Why not `nix shell nixpkgs#bun -c cove -- bun test`? That puts Bun on the
-host’s `PATH`. Cove clears the environment and mounts only the store paths
-it needs. Put `--packages bun` on the Cove command instead.
+Cove hides the top-level `.git` entry. Ignored files such as `.env` are
+still visible. Use a dedicated worktree without secrets. Cove shares the
+host kernel and sets no resource quotas. Use a VM for untrusted code.
+
+## Try it
+
+Run as a regular user on **x86-64 Linux** with unprivileged user namespaces,
+OverlayFS and **Landlock ABI 10 or later**. Enable `nix-command` and `flakes`
+in Nix. The pinned Blood compiler requires an x86-64-v3 CPU.
+
+```sh
+nix shell github:angristan/cove
+```
+
+In that shell, have Bun write its working directory to a file, then read
+the file on the host:
+
+```sh
+mkdir cove-demo && cd cove-demo
+cove --packages bun -- bun -e 'await Bun.write("result.txt", process.cwd() + "\n")'
+cat result.txt
+# /workspace
+```
+
+## How it works
+
+1. **Find the tools.** The first time you request Bun, Cove asks Nix for
+   Bun and its libraries from a [pinned revision of nixpkgs](flake.lock).
+   Cove saves the list of Nix store paths so later runs can reuse the same
+   files across projects without invoking Nix.
+2. **Set up the sandbox.** [Bubblewrap](https://github.com/containers/bubblewrap)
+   creates Linux namespaces, clears the host environment and mounts the
+   project and tools. Cove sets a new `PATH` with the requested tools,
+   Bash and [basic utilities](nix/runtime.nix).
+3. **Run the command.** [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+   restricts filesystem and socket access for the command and its children.
+   Cove returns the command’s exit code and discards the temporary home
+   and `/tmp`.
+
+## Dependencies and caches
+
+`--packages nodejs,pnpm` puts Node.js and pnpm on the sandbox’s `PATH`.
+You still run [`pnpm install`](docs/recipes.md#downloads) to populate
+`node_modules`. That directory stays in your project for the next run.
+
+Cove mounts a [shared package cache](docs/recipes.md#reuse-a-cache) at
+`/cache`. By default, each command can read cached data, but its own cache
+writes disappear on exit. Use `--cache-write` offline or `--network` for
+downloads to keep those writes. Both require exclusive access to the cache
+and can affect later runs in other projects.
 
 ## Choose a network mode
 
 | Flag | What the command can reach |
 | --- | --- |
 | None | No TCP or UDP, even on localhost. |
-| `--group NAME` | Private loopback shared by live commands in the same project and group. |
+| `--group NAME` | Private localhost shared by live commands in the same directory and group. |
 | `--browser-group NAME` | A separate private group where Chromium can report `navigator.onLine === true` without internet access. |
-| `--network` | A CONNECT proxy for public IPv4 destinations on port 443. **Uploads are possible.** Cache writes persist. |
+| `--network` | A CONNECT proxy to public IPv4 destinations on port 443. **Uploads are possible.** Cache writes persist. |
 
-For example, serve a directory and query it from another terminal. Use the same
-directory in both terminals and leave the first command running. In the
-second terminal, enter `nix shell github:angristan/cove` too:
+To serve the file from [the example](#try-it), open a second terminal, run
+`nix shell github:angristan/cove` there too and enter the same `cove-demo`
+directory. Leave the first command running while you try the second:
 
 ```sh
 # Terminal 1
 cove --group demo --packages busybox -- busybox httpd -f -p 127.0.0.1:8000
 
 # Terminal 2
-cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/greeting.txt
+cove --group demo --packages curl -- curl -fsS http://127.0.0.1:8000/result.txt
+# /workspace
 ```
 
 The host’s `localhost:8000` stays separate. Stop the server with Ctrl+C.
 The private network disappears when the last member exits.
 
-The optional download proxy currently requires a physical Ethernet interface
-named `en*` with a single IPv4 default gateway. See [network limits](docs/recipes.md#downloads).
+The `--network` proxy requires a single IPv4 default route through a physical
+Ethernet interface named `en*` with a gateway. Check the
+[proxy limits](docs/recipes.md#downloads) before using it.
 
-## Go further
+## Documentation
 
-- [How Cove works](docs/how-it-works.md) — follow a command from tool selection to teardown.
-- [Recipes and troubleshooting](docs/recipes.md) — install dependencies, reuse caches, run browser tests and diagnose startup failures.
-- [Build and test](docs/development.md) — reproduce the release build and run the integration suite.
+- [How Cove works](docs/how-it-works.md) — mounts, process isolation and security limits
+- [Recipes and troubleshooting](docs/recipes.md) — dependencies, caches and browser tests
+- [Build and test](docs/development.md) — compile the [Blood](https://github.com/anomalyco/blood) launcher and run the integration suite
 
 [MIT license](LICENSE)
