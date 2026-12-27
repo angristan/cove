@@ -10,7 +10,7 @@ choose on the command line.
 When you run `bun test` in your shell, the tests can read `~/.ssh`, inherit
 exported API tokens and reach your local database. With Cove, they get
 your project, a temporary home and a clean environment. They run
-**offline by default**.
+**offline by default**. Add [`--network`](#internet-access) for internet access.
 
 ```sh
 # In a JavaScript project
@@ -86,6 +86,26 @@ cove -- bash -c 'pwd; echo "$HOME"'
 Run as a regular user on x86-64 Linux with [Nix](https://nixos.org/download/)
 (`nix-command` and `flakes`), unprivileged user namespaces, OverlayFS and
 Landlock ABI 10+. Building Cove requires an x86-64-v3 CPU.
+
+## Internet access
+
+Use `--network` for the command that needs it. The next command runs
+offline again unless you repeat the flag.
+
+```sh
+cove --network --packages curl -- curl -I https://example.com
+```
+
+Cove sets `HTTPS_PROXY` for tools like curl. Direct connections stay
+blocked. The proxy allows connections to public IPv4 addresses on port 443
+and currently requires a physical Ethernet interface whose name starts
+with `en`.
+
+**Uploads are possible**, and changes to the shared package cache persist.
+Check the [network requirements and pnpm example](docs/recipes.md#downloads)
+before installing dependencies.
+
+## Guides
 
 [First run](docs/recipes.md#first-run) · [Install dependencies](docs/recipes.md#downloads) · [Reuse a cache](docs/recipes.md#reuse-a-cache) · [Run a local server](docs/recipes.md#share-a-local-server) · [Browser tests](docs/recipes.md#run-browser-tests-without-internet)
 
