@@ -94,9 +94,9 @@ fn serve_proxy()
 }
 
 // Poll the launcher's control pipe, the listener and one pidfd per worker.
-// A negative pollfd is an empty slot. The kernel skips it automatically.
+// Linux checks the length of the poll array against RLIMIT_NOFILE, so
+// keep the active descriptors together even when the pool is mostly idle.
 priv const CONNECTIONS: u64 = 32
-priv const EMPTY: std.os.PollFd = std.os.PollFd { fd: -1, events: 0, revents: 0 }
 
 priv fn terminate(pid: i32) needs { std.sys.ProcSys } {
     let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
@@ -120,16 +120,12 @@ priv fn serve(listener: std.os.Fd)
     if std.sys.ProcSys.signal(std.os.SIGCHLD, std.os.SIG_DFL) == std.u64.MAX {
         fail Failure { message: "cannot reset SIGCHLD" }
     }
-    let fds = Vec.filled<std.os.PollFd>(CONNECTIONS + 2, EMPTY)
-    let pids = Vec.filled<i32>(fds.len(), 0)
-    fds[0] = readable(0)
-    fds[1] = readable(listener.borrow().raw_fd())
+    let fds: Vec<std.os.PollFd> = [readable(0), readable(listener.borrow().raw_fd())]
+    let pids: Vec<i32> = [0, 0]
     defer {
         for i in 2..fds.len() {
-            if fds[i].fd >= 0 {
-                terminate(pids[i])
-                close_fd(fds[i].fd)
-            }
+            terminate(pids[i])
+            close_fd(fds[i].fd)
         }
     }
     loop {
@@ -140,14 +136,14 @@ priv fn serve(listener: std.os.Fd)
             }
         }
         if fds[0].revents != 0 { return }
-        let slot: u64 = 0
-        for i in 2..fds.len() {
-            if fds[i].revents != 0 {
-                let _status = try wait(pids[i])
-                close_fd(fds[i].fd)
-                fds[i] = EMPTY
-            }
-            if fds[i].fd < 0 { slot = i }
+        let i = fds.len()
+        while i > 2 {
+            i -= 1
+            if fds[i].revents == 0 { continue }
+            let _status = try wait(pids[i])
+            close_fd(fds[i].fd)
+            let _pid = pids.swap_remove(i) catch { _ => fail Failure { message: "missing worker" } }
+            let _fd = fds.swap_remove(i) catch { _ => fail Failure { message: "missing pidfd" } }
         }
         if fds[1].revents == 0 { continue }
         let client = std.sys.Unix.accept(listener) catch {
@@ -156,11 +152,11 @@ priv fn serve(listener: std.os.Fd)
             e => fail e
         }
         defer std.sys.Net.close_quiet(move client)
-        if slot == 0 { continue }
+        if fds.len() == CONNECTIONS + 2 { continue }
         if (try worker(client)) is .Ok(pair) {
             let (pid, fd) = pair
-            pids[slot] = pid
-            fds[slot] = readable(fd)
+            pids.push(pid)
+            fds.push(readable(fd))
         }
     }
 }

@@ -154,7 +154,7 @@ priv layer RouteTimeout: std.sys.Process needs { std.sys.Process } {
 }
 
 test "a route timeout denies the request before dialing" {
-    provide { std.sys.Process.Test, std.sys.MemFs, TestResolver, TestDial(true), std.sys.Net.Live } {
+    provide { std.sys.Process.Test, std.sys.MemFs, TestResolver, TestDial(true, false), std.sys.Net.Live } {
         provide { RouteTimeout } {
             assert (try upstream("CONNECT 1.1.1.1:443 HTTP/1.1")).is_err()
         }

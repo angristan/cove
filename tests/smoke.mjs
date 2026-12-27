@@ -221,6 +221,13 @@ async function isolation() {
         listener.close();
     }
     await run([...node, "--network", ...fixture, "proxy"]);
+    // poll() rejects a descriptor count above the process's soft limit.
+    const reply = await run(["--network", "--", "bash", "-ec", `
+        exec 8<>/dev/tcp/127.0.0.1/3128
+        printf 'CONNECT 127.0.0.1:443 HTTP/1.1\\r\\n\\r\\n' >&8
+        head -1 <&8
+    `], { shell: 'ulimit -Sn 32 && exec "$@"' });
+    assert.match(reply, /^HTTP\/1\.1 403/);
     console.log("ok: arguments, exit status, persistent files, Git, environment, sockets and proxy");
 }
 
