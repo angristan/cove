@@ -1,0 +1,74 @@
+namespace cove
+
+@derive(Copy)
+struct Proxy {
+    pid: i32
+    writer: i32
+}
+
+// Closing the only pipe writer also handles SIGKILL of the launcher.
+// The Python helper removes its temporary socket directory on EOF.
+fn stop_proxy(proxy: Proxy) needs { Linux, std.sys.ProcSys } {
+    close_fd(proxy.writer)
+    let _status = try wait(proxy.pid)
+}
+
+fn start_proxy(mut cmd: Vec<str>, state: str) -> Proxy
+        needs { Linux, std.sys.ProcSys, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let ready = pipe()?
+    defer close_fd(ready.read)
+    let proxy = spawn_proxy(state, ready.write)?
+    errdefer stop_proxy(proxy)
+    let path = read_pipe(ready.read, true)?.trim()
+    let parts = path.split("/")
+    if parts.len() != 2 || !parts[0].starts_with("proxy-") || parts[1] != "connect" {
+        fail Failure { message: "sandbox proxy did not start" }
+    }
+    let socket = "$state/$path"
+    if std.sys.Fs.stat(socket)?.mode & 0o170000 != 0o140000 {
+        fail Failure { message: "expected a Unix socket" }
+    }
+    add(mut cmd, ["--ro-bind", socket, "/run/connect"])
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        setting(mut cmd, key, "http://127.0.0.1:3128")
+    }
+    proxy
+}
+
+priv fn spawn_proxy(state: str, writer: i32) -> Proxy needs { Linux, std.sys.ProcSys } fails { Failure } {
+    defer close_fd(writer)
+    let control = pipe()?
+    defer close_fd(control.read)
+    errdefer close_fd(control.write)
+    let pid = spawn(Child {
+        args: [config("PYTHON"), "-IB", config("PROXY"), config("EGRESS"), config("IP")],
+        cwd: state.clone(), input: control.read, output: writer,
+    })?
+    Proxy { pid, writer: control.write }
+}
+
+// Started inside the private PID and network namespaces before Landlock:
+// only the relay should be able to connect to the external Unix socket.
+fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { Failure } {
+    let pid = spawn(Child {
+        args: [config("SOCAT"), "TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork", "UNIX-CONNECT:/run/connect"],
+        input: -1, output: -1,
+    })?
+    let deadline = std.sys.Clock.now() + 3000000000
+    while std.sys.Clock.now() < deadline {
+        let status = std.sys.SpawnStatus { value: 0 }
+        let exited = std.sys.ProcSys.wait(pid, mut status, 1) catch {
+            e => fail Failure { message: "relay wait (errno ${e.code})" }
+        }
+        if exited != 0 { break }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(3128), .None) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+                continue
+            }
+        }
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    fail Failure { message: "sandbox relay did not start" }
+}

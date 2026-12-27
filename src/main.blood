@@ -1,0 +1,187 @@
+namespace cove
+
+priv const ENOEXEC: i32 = 8 // Linux asm-generic/errno-base.h
+
+priv fn within(path: str, root: str) -> bool {
+    root == "/" || path == root || path.starts_with("$root/")
+}
+
+priv fn restore_mask(mask: u32) needs { Linux } {
+    let _old = Linux.umask(mask)
+}
+
+priv fn private_dir(path: str) needs { Linux, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let mask = Linux.umask(0o077)
+    defer restore_mask(mask)
+    std.sys.Fs.make_dir_all(path)?
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Failure { message: "invalid directory" } }
+        if Linux.private_dir(p) != 1 { fail Failure { message: "expected private directory: $path" } }
+    }
+}
+
+priv fn state_dir(work: str) -> str needs { Linux, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    let .Some(dir) = std.sys.Env.var("HOME") else { fail Failure { message: "missing HOME" } }
+    let home = std.sys.Fs.resolve(dir)?
+    // An invalid override must never select the shared default cache.
+    let state = match std.sys.Env.var_bytes("SANDBOX_STATE") {
+        .Some(raw) => raw.to_str() catch {
+            std.Malformed { .. } => fail Failure { message: "expected a UTF-8 SANDBOX_STATE path" }
+        },
+        .None => "$home/.local/state/cove",
+    }
+    if Linux.uid() == 0 || !state.starts_with("/") || within(home, work) {
+        fail Failure { message: "use a dedicated project directory and separate absolute state path as a regular user" }
+    }
+    // Reject a path through a workspace symlink even if it resolves outside.
+    let lexical = std.path.normalize(state)
+    if within(state, work) || within(lexical, work) || within(work, lexical) {
+        fail Failure { message: "workspace overlaps sandbox state" }
+    }
+    let resolved = std.sys.Fs.resolve(state)?
+    if within(resolved, work) || within(work, resolved) { fail Failure { message: "workspace overlaps sandbox state" } }
+    private_dir(state)?
+    if std.sys.Fs.resolve(state)? != resolved { fail Failure { message: "sandbox state changed during setup" } }
+    resolved
+}
+
+priv fn workspace(mut cmd: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    add(mut cmd, ["--bind", ".", "/workspace", "--chdir", "/workspace"])
+    if std.sys.Fs.exists(".git")? {
+        match std.sys.Fs.stat(".git")?.kind {
+            .File => add(mut cmd, ["--ro-bind", "/dev/null", "/workspace/.git"]),
+            .Dir => add(mut cmd, ["--tmpfs", "/workspace/.git", "--remount-ro", "/workspace/.git"]),
+            _ => fail Failure { message: "unexpected .git file type" },
+        }
+    }
+}
+
+priv fn environment(mut cmd: Vec<str>) {
+    setting(mut cmd, "HOME", "/home/dev")
+    setting(mut cmd, "USER", "dev")
+    setting(mut cmd, "LOGNAME", "dev")
+    setting(mut cmd, "SHELL", "/bin/bash")
+    setting(mut cmd, "LANG", "C.UTF-8")
+    setting(mut cmd, "TMPDIR", "/tmp")
+    setting(mut cmd, "TERM", "xterm-256color")
+    setting(mut cmd, "SSL_CERT_FILE", config("CERT"))
+    setting(mut cmd, "XDG_CACHE_HOME", "/cache/xdg")
+    setting(mut cmd, "npm_config_cache", "/cache/npm")
+    setting(mut cmd, "PNPM_CONFIG_STORE_DIR", "/cache/pnpm")
+    setting(mut cmd, "UV_CACHE_DIR", "/cache/uv")
+    setting(mut cmd, "GOMODCACHE", "/cache/go")
+}
+
+priv fn run(opt: Options, exe: str) -> u8
+        needs { Linux, Policy, std.sys.ProcSys, std.sys.Env, std.sys.Fs }
+        fails { Failure, std.sys.IoError } {
+    let work = std.sys.Fs.resolve(".")?
+    let state = state_dir(work)?
+    let cmd: Vec<str> = [
+        config("BWRAP"), "--unshare-all", "--unshare-user", "--disable-userns",
+        "--uid", "1000", "--gid", "1000", "--hostname", "sandbox",
+        "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
+        "--dir", "/home/dev", "--symlink", config("BASH_BIN"), "/bin/bash",
+        "--symlink", "bash", "/bin/sh", "--symlink", config("ENV_BIN"), "/usr/bin/env",
+        "--symlink", config("LOADER"), "/lib64/ld-linux-x86-64.so.2",
+        "--ro-bind", config("ETC"), "/etc", "--ro-bind", exe.clone(), "/run/launch",
+    ]
+    mount_tools(mut cmd, state, opt.packages, opt.network)?
+    // Only the registry survives. Cargo's config, credentials and bin stay in tmpfs.
+    if opt.packages.contains("cargo") {
+        add(mut cmd, ["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
+    }
+    workspace(mut cmd)?
+    environment(mut cmd)
+    let cache = "$state/cache"
+    private_dir(cache)?
+    // LOCK_NB with LOCK_EX for writers and LOCK_SH for overlay readers.
+    let fd = lock_file("$state/cache.lock", if opt.write { 6 } else { 5 })?
+    defer close_fd(fd)
+    if opt.write {
+        add(mut cmd, ["--bind", cache, "/cache"])
+    } else {
+        add(mut cmd, ["--overlay-src", cache, "--tmp-overlay", "/cache"])
+    }
+    let mode = if opt.network { "proxy" } else if opt.group.is_empty() { "offline" } else { "group" }
+    if mode == "group" {
+        let meta = std.sys.Fs.stat(".")?
+        let kind = if opt.browser { "browser-group" } else { "group" }
+        let dir = "$state/$kind-${meta.dev}-${meta.inode}-${opt.group}"
+        private_dir(dir)?
+        join(dir, opt.browser)?
+        cmd.push("--share-net")
+    }
+    let proxy: Option<Proxy> = if opt.network { .Some(start_proxy(mut cmd, state)?) } else { .None }
+    defer { if proxy is .Some(p) { stop_proxy(p) } }
+    add(mut cmd, ["--sync-fd", "$fd", "--remount-ro", "/", "--", "/run/launch", "inside", mode])
+    add(mut cmd, opt.command)
+    let pid = spawn(Child { args: cmd, sync_fd: fd, supervised: true })?
+    wait(pid)?
+}
+
+priv fn launch() -> u8
+        needs { Linux, Policy, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Clock }
+        fails { Failure, std.sys.IoError } {
+    let args: Vec<str> = []
+    for word in std.os.args_bytes() {
+        args.push(word.to_str() catch { std.Malformed { .. } => fail Failure { message: "expected UTF-8 arguments" } })
+    }
+    if args.is_empty() { fail Failure { message: usage() } }
+    // The supervised helper must retain the explicit sync descriptor.
+    if args[0] == "__child" {
+        child_exec(args)?
+        return 125
+    }
+    if Linux.prepare() != 0 { fail Failure { message: "cannot protect inherited descriptors" } }
+    if args[0] == "--help" || args[0] == "-h" {
+        std.sys.Stdio.write_out("${usage()}\n")?
+        return 0
+    }
+    let exe = std.sys.Fs.read_link("/proc/self/exe")?
+    if args[0] == "inside" && exe == "/run/launch" && args.len() >= 3 {
+        if args[1] == "proxy" { relay()? }
+        landlock(args[1])?
+        // Initialize the target in the selected cache view, after confinement.
+        if std.sys.Fs.exists("/home/dev/.cargo/registry")? {
+            std.sys.Fs.make_dir_all("/cache/cargo-registry")?
+            if !(std.sys.Fs.stat("/cache/cargo-registry")?.kind is .Dir) {
+                fail Failure { message: "expected a Cargo registry directory" }
+            }
+        }
+        let .Some(program) = std.sys.which(args[2], .AllowScripts) else {
+            fail Failure { message: "command not found: ${args[2]}" }
+        }
+        let _old = std.sys.ProcSys.signal(std.sys.SIGPIPE, std.os.SIG_DFL)
+        let env = std.sys.Env.snapshot()
+        std.sys.exec_replace(program, args.slice(2, args.len()), env) catch {
+            e => {
+                // Match execvp for executable text files without a shebang.
+                if e.code != ENOEXEC { fail Failure { message: "cannot execute $program (errno ${e.code})" } }
+                let script: Vec<str> = ["/bin/sh", "--", program.clone()]
+                add(mut script, args.slice(3, args.len()))
+                std.sys.exec_replace("/bin/sh", script, env) catch {
+                    err => fail Failure { message: "cannot start /bin/sh (errno ${err.code})" }
+                }
+            }
+        }
+        return 125
+    }
+    run(parse(args)?, exe)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, Linux, Policy } {
+        launch() catch {
+            Failure { message } => { std.sys.Stdio.eprintln("cove: $message"); 125 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("cove: $path: ${kind.message()}"); 125 },
+        }
+    }
+}
+
+test "directory boundaries include the root and exclude prefix matches" {
+    assert within("/work/a", "/work")
+    assert within("/work", "/")
+    assert !within("/worktree", "/work")
+}

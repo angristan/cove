@@ -1,0 +1,96 @@
+namespace cove
+
+struct Failure {
+    message: str
+}
+
+struct Options {
+    packages: Vec<str> = []
+    group: str = ""
+    browser: bool = false
+    network: bool = false
+    write: bool = false
+    command: Vec<str> = []
+}
+
+fn usage() -> str {
+    std.text.join([
+        "cove [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write] -- COMMAND [ARG...]",
+        "Mount the current directory read-write at /workspace with a disposable HOME.",
+        "--packages       Add tools from pinned nixpkgs. Host Nix may fetch or build tools even offline.",
+        "--group          Share private loopback with live jobs in this directory and group.",
+        "--browser-group  Share a separate private group where Chromium reports online without internet.",
+        "--network        Allow public HTTPS CONNECT and persistent sandbox cache writes.",
+        "--cache-write    Persist cache changes even offline. Otherwise writes are temporary.",
+        "Only run trusted commands; review workspace and shared cache data before networking.",
+    ], "\n")
+}
+
+priv fn label(value: str) fails { Failure } {
+    if value.is_empty() || value.len() > 96 { fail Failure { message: "invalid package or group name" } }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { continue }
+        if i > 0 && (c == '-' || c == '_' || c == '+') { continue }
+        fail Failure { message: "invalid package or group name" }
+    }
+}
+
+fn parse(args: Vec<str>) -> Options fails { Failure } {
+    // Accept an optional run subcommand.
+    let i: u64 = if !args.is_empty() && args[0] == "run" { 1 } else { 0 }
+    let opt = Options {}
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--" {
+            opt.command = args.slice(i, args.len())
+            break
+        } else if flag == "--network" {
+            opt.network = true
+            opt.write = true
+        } else if flag == "--cache-write" {
+            opt.write = true
+        } else if (flag == "--group" || flag == "--browser-group") && opt.group.is_empty() && i < args.len() {
+            label(args[i])?
+            opt.group = args[i].clone()
+            opt.browser = flag == "--browser-group"
+            i += 1
+        } else if flag == "--packages" && i < args.len() {
+            for name in args[i].split(",") {
+                label(name)?
+                opt.packages.push(name.clone())
+            }
+            i += 1
+        } else {
+            fail Failure { message: usage() }
+        }
+    }
+    if opt.command.is_empty() || opt.command[0].is_empty() || (opt.network && !opt.group.is_empty()) {
+        fail Failure { message: usage() }
+    }
+    opt
+}
+
+fn add(mut cmd: Vec<str>, args: Vec<str>) {
+    for word in args { cmd.push(word.clone()) }
+}
+
+fn setting(mut cmd: Vec<str>, key: str, value: str) {
+    add(mut cmd, ["--setenv", key.clone(), value.clone()])
+}
+
+test "pass through command words after the separator" {
+    let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
+    assert opts.write && opts.network
+    assert opts.packages == ["nodejs", "pnpm"]
+    assert opts.command == ["printf", "", "--group", "a b"]
+}
+
+test "reject ambiguous policy and path components" {
+    assert (try parse(["--group", "a", "--network", "--", "true"])).is_err()
+    assert (try parse(["--group", "a", "--group", "b", "--", "true"])).is_err()
+    assert (try parse(["--packages", "a,../b", "--", "true"])).is_err()
+    assert (try parse(["--packages", "a,", "--", "true"])).is_err()
+    assert (try parse(["--"])).is_err()
+}

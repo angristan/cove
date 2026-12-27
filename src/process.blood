@@ -1,0 +1,156 @@
+namespace cove
+
+extern service Linux {
+    fn prepare() -> i32 = "cove_stdio";
+    fn death_signal() -> i32 = "cove_pdeathsig";
+    fn private_dir(path: std.ffi.CStr) -> i32 = "cove_private";
+    fn lock(path: std.ffi.CStr, op: i32) -> i32 fails { std.os.Errno } = "cove_lock";
+    fn uid() -> u32 = "getuid";
+    fn pid() -> i32 = "getpid";
+    fn parent() -> i32 = "getppid";
+    fn umask(mask: u32) -> u32 = "umask";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buffer: [u8]) -> i64 fails { std.os.Errno } = "read";
+}
+
+fn close_fd(fd: i32) needs { Linux } {
+    let _rc = Linux.close(fd)
+}
+
+fn lock_file(path: str, op: i32) -> i32 needs { Linux } fails { Failure } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail Failure { message: "invalid lock path" } }
+        Linux.lock(p, op) catch {
+            e => {
+                if e.code == std.os.EAGAIN { fail Failure { message: "sandbox cache busy" } }
+                fail Failure { message: "cannot lock $path (errno ${e.code})" }
+            }
+        }
+    }
+}
+
+fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { Failure } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    let _rc = std.sys.ProcSys.pipe2(mut pair, 0o2000000) catch {
+        e => fail Failure { message: "pipe2 (errno ${e.code})" }
+    }
+    pair
+}
+
+fn read_pipe(fd: i32, line: bool) -> str needs { Linux } fails { Failure } {
+    let data = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(8192, 0)
+    loop {
+        let n = Linux.read(fd, mut buf) catch {
+            e => {
+                if e.code == std.os.EINTR { continue }
+                fail Failure { message: "read pipe (errno ${e.code})" }
+            }
+        }
+        if n == 0 { break }
+        data.push_bytes(buf[..n.to_u64()])
+        if line && buf[n.to_u64() - 1] == '\n' { break }
+        if data.len() > 16777216 { fail Failure { message: "unexpectedly large helper output" } }
+    }
+    data.to_str() catch { std.Malformed { .. } => fail Failure { message: "invalid helper output" } }
+}
+
+struct Child {
+    args: Vec<str>
+    env: Vec<str> = []
+    cwd: str = ""
+    // -1 redirects the stream to /dev/null.
+    input: i32 = 0
+    output: i32 = 1
+    sync_fd: i32 = -1
+    supervised: bool = false
+}
+
+priv fn redirect(mut actions: std.sys.SpawnActions, src: i32, dest: i32) needs { std.sys.ProcSys } fails { Failure } {
+    let rc = if src < 0 {
+        std.sys.ProcSys.actions_open(mut actions, dest, "/dev/null", dest, 0)
+    } else {
+        std.sys.ProcSys.actions_dup(mut actions, src, dest)
+    }
+    if rc != 0 { fail Failure { message: "cannot redirect descriptor $dest (errno $rc)" } }
+}
+
+priv fn destroy(mut actions: std.sys.SpawnActions) needs { std.sys.ProcSys } {
+    let _rc = std.sys.ProcSys.actions_destroy(mut actions)
+}
+
+fn spawn(child: Child) -> i32 needs { Linux, std.sys.ProcSys } fails { Failure } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    if std.sys.ProcSys.actions_init(mut actions) != 0 { fail Failure { message: "cannot initialize spawn actions" } }
+    defer destroy(mut actions)
+    if child.input != 0 { redirect(mut actions, child.input, 0)? }
+    if child.output != 1 { redirect(mut actions, child.output, 1)? }
+    if child.sync_fd >= 0 {
+        // POSIX spawn dup2(fd, fd) clears CLOEXEC in the child only.
+        redirect(mut actions, child.sync_fd, child.sync_fd)?
+    }
+    if !child.cwd.is_empty() && std.sys.actions_dir(mut actions, child.cwd) != 0 {
+        fail Failure { message: "cannot set child working directory" }
+    }
+    let args: Vec<str> = []
+    if child.supervised {
+        add(mut args, ["/proc/self/exe", "__child", "${Linux.pid()}"])
+    }
+    add(mut args, child.args)
+    let pid = std.sys.SpawnPid { value: 0 }
+    let rc = std.sys.ProcSys.spawn_attrs(mut pid, args[0], .Some(actions), .None, args, child.env) catch {
+        e => fail Failure { message: "cannot spawn ${child.args[0]} (errno ${e.code})" }
+    }
+    if rc != 0 || pid.value <= 0 { fail Failure { message: "could not start ${child.args[0]} ($rc)" } }
+    pid.value
+}
+
+// posix_spawn has no pre-exec callback. The child arms its own death
+// signal, checking the parent again in case cancellation raced setup.
+fn child_exec(args: Vec<str>) needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+    if args.len() < 3 || Linux.death_signal() != 0 || args[1] != "${Linux.parent()}" {
+        fail Failure { message: "launcher exited during startup" }
+    }
+    let path = args[2]
+    let nix = config("NIX_BIN")
+    if path != config("BWRAP") && path != "$nix/nix" && path != "$nix/nix-store" {
+        fail Failure { message: "unexpected helper" }
+    }
+    std.sys.exec_replace(path, args.slice(2, args.len()), std.sys.Env.snapshot()) catch {
+        e => fail Failure { message: "cannot start $path (errno ${e.code})" }
+    }
+}
+
+fn wait(pid: i32) -> u8 needs { std.sys.ProcSys } fails { Failure } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        let _rc = std.sys.ProcSys.wait(pid, mut status, 0) catch {
+            e => {
+                if e.code == std.os.EINTR { continue }
+                fail Failure { message: "waitpid (errno ${e.code})" }
+            }
+        }
+        break
+    }
+    match std.sys.wait_exit(status.value) {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 125,
+    }
+}
+
+fn output(argv: Vec<str>) -> str needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+    let env: Vec<str> = []
+    for key in ["HOME", "USER", "LOGNAME", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "NIX_REMOTE", "NIX_SSL_CERT_FILE"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    let pair = pipe()?
+    defer close_fd(pair.read)
+    let pid = spawn(Child { args: argv.clone(), env, cwd: "/", input: -1, output: pair.write, supervised: true }) catch {
+        e => { close_fd(pair.write); fail e }
+    }
+    close_fd(pair.write)
+    let result = read_pipe(pair.read, false)?
+    if wait(pid)? != 0 { fail Failure { message: "could not provision pinned Nix package" } }
+    result
+}

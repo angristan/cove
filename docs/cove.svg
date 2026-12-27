@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">Cove — a wave curling around a sunset</title>
+  <defs>
+    <linearGradient id="tide" x1="52" y1="182" x2="165" y2="12" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1553bf"/>
+      <stop offset=".52" stop-color="#078bc3"/>
+      <stop offset="1" stop-color="#1acdb1"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="50" y1="205" x2="216" y2="157" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2242a4"/>
+      <stop offset="1" stop-color="#087ec3"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="163" y1="69" x2="163" y2="135" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffbc43"/>
+      <stop offset="1" stop-color="#ff6c38"/>
+    </linearGradient>
+  </defs>
+  <circle cx="163" cy="102" r="33" fill="url(#sun)"/>
+  <path fill="url(#tide)" d="M29 181A112 112 0 0 1 199 41Q205 46 197 46C129 40 84 80 94 136C119 126 136 148 169 148C194 148 211 140 229 125Q239 116 236 132C229 165 195 187 159 181C122 175 85 143 29 181Z"/>
+  <path fill="url(#sea)" d="M35 192C86 156 120 186 157 192C187 197 212 187 230 169A112 112 0 0 1 35 192Z"/>
+</svg>

@@ -1,0 +1,40 @@
+namespace cove
+
+// Linux Landlock ABI 9 added pathname Unix socket resolution, ABI 10 UDP.
+priv const ALL_FS: u64 = (1 << 17) - 1
+priv const READ_EXEC: u64 = 1 | (1 << 2) | (1 << 3)
+priv const WRITE: u64 = (1 << 1) | (1 << 14)
+// No device creation, device ioctl or external Unix socket resolution.
+priv const WORK: u64 = ((1 << 15) - 1) - (1 << 6) - (1 << 11)
+
+fn landlock(mode: str) needs { Policy } fails { Failure } {
+    try {
+        if Policy.abi()? < 10 {
+            fail Failure { message: "Landlock ABI 10 or later is required" }
+        }
+        // Bubblewrap already isolated the network. Only groups get unrestricted
+        // TCP/UDP on private loopback. Downloads may connect to the relay.
+        let net: u64 = match mode {
+            "group" => 0
+            "offline" | "proxy" => 0b1111
+            _ => fail Failure { message: "invalid network policy" }
+        }
+        let fd = Policy.ruleset(ALL_FS, net, 3)? // scope abstract Unix sockets and signals
+        defer close_policy_fd(fd)
+        let _ = Policy.path(fd, c"/", READ_EXEC)?
+        for dir in [c"/workspace", c"/home/dev", c"/tmp", c"/cache", c"/dev/shm"] {
+            let _ = Policy.path(fd, dir, WORK)?
+        }
+        for dev in [c"/dev/null", c"/dev/zero", c"/dev/full", c"/dev/tty"] {
+            let _ = Policy.path(fd, dev, WRITE)?
+        }
+        if mode == "proxy" {
+            let _ = Policy.port(fd, 3128, 2)? // LANDLOCK_ACCESS_NET_CONNECT_TCP
+        }
+        let _ = Policy.no_new_privs()?
+        let _ = Policy.restrict_self(fd)?
+    } catch {
+        std.os.Errno { code } => fail Failure { message: "Landlock: errno $code" }
+        _ => ?
+    }
+}

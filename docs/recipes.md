@@ -1,0 +1,118 @@
+# Recipes and troubleshooting
+
+These examples assume `cove` is on your `PATH` and you’re in a dedicated
+project directory. See the [quick start](../README.md#try-it).
+
+## Pick tools for one command
+
+```sh
+cove --packages nodejs,pnpm -- pnpm test
+cove --packages python3 -- python3 -m unittest
+cove --packages gcc -- bash -ec 'gcc -O2 hello.c -o /tmp/hello && /tmp/hello'
+```
+
+Repeat `--packages` on each invocation. Names are top-level nixpkgs
+attributes. The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
+`playwright-browsers` to specific outputs. It accepts neither Nix expressions
+nor arbitrary flake URLs.
+
+Use `-- bash -ec '…'` for pipelines, redirects and multiple commands. Save
+results in `/workspace` if you want to keep them. The compiler example leaves
+the executable in `/tmp`, so it disappears on exit.
+
+## Downloads
+
+For a reviewed pnpm project with a lockfile, split installation from testing:
+
+```sh
+cove --network --packages nodejs,pnpm -- \
+  pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+cove --packages nodejs,pnpm -- pnpm test
+```
+
+**Check the whole worktree and cache before enabling the proxy.** The tunnel
+allows uploads to public IPv4 destinations on port 443. Clients must honor
+`HTTPS_PROXY` and use CONNECT. The proxy does not inspect tunnel traffic or
+enforce TLS. The workload cannot make direct DNS or outbound connections.
+
+The proxy currently requires a single IPv4 default route through a physical
+Ethernet interface named `en*` with a gateway. It rejects routes that use a
+different interface or gateway. Expect a `403` on Wi-Fi, `eth0`, many VMs
+and some VPN setups. This constraint only affects `--network`. Host Nix
+uses the host’s own network to provision tools.
+
+## Reuse a cache
+
+A normal run sees the shared cache with a disposable writable layer. Two test
+runs can use it at the same time without changing each other’s cache contents.
+To populate the underlying cache, use `--network` or, for offline work,
+`--cache-write`. Both require exclusive access.
+
+This example demonstrates the difference without downloading anything:
+
+```sh
+cove --cache-write -- bash -ec 'echo saved > /cache/example'
+cove -- bash -ec 'echo temporary > /cache/example; cat /cache/example'
+# temporary
+cove -- cat /cache/example
+# saved
+```
+
+Cove points npm, pnpm, uv, Go modules and the XDG cache at `/cache`.
+Requesting `cargo` also maps Cargo’s registry there. Its configuration,
+credentials and Git checkouts stay in the disposable home. Other tools may
+need an explicit cache directory.
+
+With a populated, private pnpm cache on the same filesystem as the project,
+you can request reflinks on filesystems such as Btrfs:
+
+```sh
+cove --cache-write --packages nodejs,pnpm -- \
+  pnpm install --offline --frozen-lockfile --ignore-scripts \
+  --ignore-pnpmfile --package-import-method=clone
+```
+
+For a separate cache, set `SANDBOX_STATE` **on the host** to an absolute,
+private directory outside the project. Set it consistently across terminals
+that need to share a network group.
+
+```sh
+export SANDBOX_STATE="$HOME/.local/state/cove-project-a"
+```
+
+The default is `~/.local/state/cove`. `cache/` holds package-manager data.
+`tools/` holds manifests and Nix garbage collection roots. When no launchers
+use the state directory, you can remove obsolete pin directories under
+`tools/` to release their roots. Nix can then collect unused store paths.
+
+## Run browser tests without internet
+
+Chromium can treat a loopback-only machine as offline. `--browser-group`
+adds a disconnected dummy interface so applications that check
+`navigator.onLine` can exercise their online UI. The kernel must support
+dummy network interfaces.
+
+```sh
+# Terminal 1
+cove --browser-group ui --packages nodejs,pnpm -- pnpm dev
+
+# Terminal 2, same project directory
+cove --browser-group ui --packages nodejs,pnpm,playwright-browsers -- \
+  pnpm exec playwright test
+```
+
+The project’s Playwright client must match the browser revision in the
+pinned nixpkgs. Cove sets the browser path and font configuration. For
+offline UI tests, use `--group ui` on both commands. The two modes have
+independent networks, even with the same name.
+
+## Diagnose a failed launch
+
+| Symptom | Check |
+| --- | --- |
+| `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Cove won’t silently reduce isolation. |
+| Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces and OverlayFS mounts. Run as a regular user. |
+| `sandbox cache busy` | A writer needs the cache to itself. Stop other commands using that state, including servers, or select a different state directory. |
+| `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |
+| `could not provision pinned Nix package` | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |
+| A client cannot reach a server | Match the directory, state, group flag and name. The host browser cannot reach a private group directly. |
