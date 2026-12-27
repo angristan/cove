@@ -77,14 +77,15 @@ replace-with = "local"
 registry = "sparse+http://127.0.0.1:46252/"
 "#)?
 
-    let _ = expect(s, ["--packages", "cargo,rustc", "--", "bash", "-ec", "touch ~/.cargo/registry/temporary"],
+    let _ = expect(s, ["--no-cache", "--packages", "cargo,rustc", "--", "bash", "-ec", "touch ~/.cargo/registry/temporary"],
         Options { cwd: cwd.clone(), seconds: 600 })?
-    let registry = "${s.state}/cache/cargo-registry"
-    check(!std.sys.Fs.exists(registry)?, "read-only launch persisted a Cargo registry")?
+    let registry = "${s.state}/shared/cargo-registry"
+    check(!std.sys.Fs.exists("$registry/temporary")?, "disposable launch persisted a Cargo registry")?
+    std.sys.Fs.remove(registry)?
     std.sys.Fs.symlink("..", registry)?
     let _ = expect(s, ["--packages", "cargo,rustc", "--", "true"], Options { cwd: cwd.clone(), code: 125 })?
     std.sys.Fs.remove(registry)?
-    let _ = expect(s, ["--packages", "cargo,rustc", GROUP, "crates", "--cache-write", "--", "./fixture", "--fixture", "cargo"],
+    let _ = expect(s, ["--packages", "cargo,rustc", GROUP, "crates", "--", "./fixture", "--fixture", "cargo"],
         Options { cwd: cwd.clone() })?
     let cached = for dir in std.sys.Fs.list("$registry/cache")? {
         if std.sys.Fs.exists("$registry/cache/${dir.name}/fixture-1.0.0.crate")? { break true }
@@ -96,13 +97,17 @@ registry = "sparse+http://127.0.0.1:46252/"
         let _ = std.sys.Fs.copy_file("$cwd/$path", "$second/$path")?
     }
     let opts = Options { cwd: second }
-    let _ = expect(s, ["--packages", "cargo,rustc", "--", "bash", "-ec", r#"
+    let locks = expect(s, ["--packages", "cargo,rustc", "--", "bash", "-ec", r#"
         test ! -e ~/.cargo/config.toml
         test ! -e ~/.cargo/credentials.toml
         cargo fetch --offline --locked
-        rm ~/.cargo/registry/cache/*/fixture-1.0.0.crate
+        stat -c %i ~/.cargo/.package-cache ~/.cargo/.package-cache-mutate
     "#], opts)?
-    let _ = expect(s, ["--packages", "cargo,rustc", "--", "cargo", "fetch", "--offline", "--locked"], opts)?
+    let download = std.sys.Fs.stat("${s.state}/shared/.package-cache")?.inode
+    let mutate = std.sys.Fs.stat("${s.state}/shared/.package-cache-mutate")?.inode
+    check(locks == "$download\n$mutate\n", "Cargo locks are not shared with the registry")?
+    let _ = expect(s, ["--no-cache", "--packages", "cargo,rustc", "--", "bash", "-ec",
+        "test ! -e ~/.cargo/.package-cache && test ! -d ~/.cargo/registry/cache"], opts)?
     std.sys.Stdio.write_out("ok: conventional ELF loader, Cargo registry reuse and disposable configuration\n")?
 }
 

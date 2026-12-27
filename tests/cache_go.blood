@@ -1,0 +1,47 @@
+namespace smoke
+
+priv fn go_cache(s: Suite)
+        needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    for dir in [s.work.clone(), s.other.clone()] {
+        std.sys.write_text("$dir/probe.go", "package probe\nconst Value = 42\n")?
+    }
+    // Keep the archive outside the workspace so only Go's cache can supply it.
+    let build = "GOTOOLCHAIN=local GOPROXY=off go build -x -o /tmp/probe.a probe.go 2>&1"
+    let cold = expect(s, ["--packages", "go", "--", "bash", "-ec", build.clone()], Options { seconds: 600 })?
+    check(cold.contains("/compile "), "expected a cold Go compile: $cold")?
+
+    let reader = start(s, ["--packages", "go", "--", "bash", "-ec", r#"
+        mkdir -p "$GOMODCACHE"
+        touch "$GOMODCACHE/shared"
+        echo ready
+        read -r
+    "#])?
+    defer std.sys.IoChild.abort(move reader)
+    check(ready(mut reader, 10)? == "ready\n", "Go cache reader did not start")?
+
+    // Two disposable builds must both compile, and neither may alter the shared caches.
+    let clean = r#"
+        cache=$(go env GOCACHE)
+        test ! -e "$GOMODCACHE/private"
+        test ! -e "$cache/private"
+    "#
+    for disposable in [false, true, true, false] {
+        let args: Vec<str> = ["--packages", "go"]
+        let setup = if disposable {
+            args.push("--no-cache")
+            r#"
+                test ! -e "$GOMODCACHE/shared"
+                mkdir -p "$GOMODCACHE" "$cache"
+                touch "$GOMODCACHE/private" "$cache/private"
+            "#
+        } else {
+            r#"test -f "$GOMODCACHE/shared""#
+        }
+        args.append_move(["--", "bash", "-ec", "$clean\n$setup\n$build"])
+        let trace = expect(s, args, Options { cwd: s.other.clone() })?
+        check(trace.contains("WORK=") && trace.contains("/compile ") == disposable,
+            "unexpected Go build trace (--no-cache=$disposable): $trace")?
+    }
+    stop(mut reader, std.os.SIGTERM)?
+    std.sys.Stdio.write_out("ok: concurrent Go cache reuse across workspaces and disposable builds\n")?
+}

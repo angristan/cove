@@ -1,0 +1,106 @@
+namespace cove
+
+// Keep all live writers outside the OverlayFS lower directory. Changing a
+// mounted lower directory has undefined behavior, even for disjoint tools.
+// https://docs.kernel.org/filesystems/overlayfs.html#changes-to-underlying-filesystems
+priv struct CacheDir {
+    name: str
+    path: str
+    tool: str
+}
+
+priv const SHARED_CACHES: [CacheDir; 5] = [
+    CacheDir { name: "go", path: "go", tool: "go" },
+    CacheDir { name: "go-build", path: "xdg/go-build", tool: "go" },
+    CacheDir { name: "uv", path: "uv", tool: "uv" },
+    CacheDir { name: "npm", path: "npm/_cacache", tool: "nodejs" },
+    CacheDir { name: "cargo-registry", path: "cargo-registry", tool: "cargo" },
+]
+
+priv fn uses_cache(packages: Vec<str>, tool: str) -> bool {
+    if packages.contains(tool) { return true }
+    if tool != "go" && tool != "nodejs" { return false }
+    // The pinned nixpkgs also provides go_1_27, nodejs_24, and _latest.
+    for name in packages {
+        if name.starts_with("${tool}_") && !name.contains(".") { return true }
+        if tool == "nodejs" && (name == "npm" || name == "nodejs-slim.npm") { return true }
+    }
+    false
+}
+
+// An exclusive run can put arbitrary entries in /cache. Check every
+// component without following symlinks before moving or mounting anything.
+priv fn cache_directory(root: str, path: str) -> bool needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let dir = root.clone()
+    for part in path.split("/") {
+        dir.push("/")
+        dir.push(part)
+        let meta = std.sys.Fs.stat(dir) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return false
+            _ => ?
+        }
+        if !(meta.kind is .Dir) { fail Failure { message: "expected a cache directory: $dir" } }
+    }
+    true
+}
+
+// Move existing downloads once, without copying them. Publish the layout
+// only after all renames succeed; an interrupted launch can resume in place.
+priv fn init_shared(state: str) needs { Linux, std.sys.Fs, std.os.Libc, std.sys.Clock }
+        fails { Failure, std.sys.IoError } {
+    if std.sys.Fs.exists("$state/shared")? { return }
+    let init = lock_file("$state/cache-init.lock", .Exclusive)?
+    defer std.os.close_quiet(move init)
+    if std.sys.Fs.exists("$state/shared")? { return }
+    let lock = lock_file("$state/cache.lock", .ExclusiveNonBlocking)?
+    defer std.os.close_quiet(move lock)
+    let stage = "$state/shared.tmp"
+    private_dir(stage)?
+    for dir in SHARED_CACHES {
+        if cache_directory("$state/cache", dir.path)? {
+            let dst = "$stage/${dir.name}"
+            if std.sys.Fs.exists(dst)? { fail Failure { message: "cache already exists: $dst" } }
+            std.sys.Fs.rename("$state/cache/${dir.path}", dst)?
+        }
+    }
+    std.sys.Fs.rename(stage, "$state/shared")?
+}
+
+priv fn mount_cache(mut cmd: Vec<str>, state: str, packages: Vec<str>, mode: CacheMode) -> std.os.Fd
+        needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let cache = "$state/cache"
+    let shared = "$state/shared"
+    private_dir(cache)?
+    init_shared(state)?
+    private_dir(shared)?
+    let access: std.os.FlockMode = if mode is .Exclusive { .ExclusiveNonBlocking } else { .SharedNonBlocking }
+    let lock = lock_file("$state/cache.lock", access)?
+    errdefer std.os.close_quiet(move lock)
+    if mode is .Exclusive {
+        cmd.append_move(["--bind", cache.clone(), "/cache"])
+    } else {
+        cmd.append_move(["--overlay-src", cache.clone(), "--tmp-overlay", "/cache"])
+    }
+    for dir in SHARED_CACHES {
+        if !(mode is .Exclusive) && !uses_cache(packages, dir.tool) { continue }
+        let _ = cache_directory(cache, dir.path)?
+        if !cache_directory(shared, dir.name)? { std.sys.Fs.make_dir_all("$shared/${dir.name}")? }
+        cmd.append_move(["--bind", "$shared/${dir.name}", "/cache/${dir.path}"])
+    }
+
+    // Cargo coordinates registry downloads and cleanup via two files in
+    // CARGO_HOME. Share those inodes, keeping config and credentials private.
+    // https://github.com/rust-lang/cargo/blob/547f5f31a464845475af9b51faf3260e3c292762/src/util/cache_lock.rs#L464-L468
+    if packages.contains("cargo") {
+        for name in [".package-cache", ".package-cache-mutate"] {
+            let path = "$shared/$name"
+            let file = std.os.open(path, std.os.O_CREAT | std.os.O_RDWR | std.os.o_nofollow(), 0o600) catch {
+                e => fail std.sys.io_of(e.code, path)
+            }
+            defer std.os.close_quiet(move file)
+            if !(std.sys.Fs.stat_fd(file)?.kind is .File) { fail Failure { message: "invalid Cargo lock: $path" } }
+            cmd.append_move(["--bind", path, "/home/dev/.cargo/$name"])
+        }
+    }
+    lock
+}

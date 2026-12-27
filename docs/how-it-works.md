@@ -37,7 +37,7 @@ Nix binaries use to find their libraries.
 | --- | --- | --- |
 | `/workspace` | The current host directory, mounted read-write | Every file change, even if the command fails |
 | `/home/dev`, `/tmp` | Fresh temporary filesystems | Nothing |
-| `/cache` | A temporary overlay by default, or the shared cache with `--cache-write` | Only writes made with `--cache-write` |
+| `/cache` | A temporary overlay with selected shared directories by default | [Automatic caches](recipes.md#reuse-a-cache), all writes with `--cache-write`, or none with `--no-cache` |
 | `/nix/store` | The base tools, requested packages and their dependencies | Managed on the host by Nix |
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
 
@@ -52,7 +52,19 @@ the host’s index. Nested repositories, ignored files, hard links and build
 outputs still matter. Treat the entire directory as writable input. Check
 changes before running anything from it on the host.
 
-[Workspace, environment and launch](../src/main.blood)
+### How concurrent writes work
+
+Linux [requires the underlying files to stay unchanged](https://docs.kernel.org/filesystems/overlayfs.html#changes-to-underlying-filesystems)
+while an OverlayFS mount is active. Cove holds a shared lock on the base
+cache and mounts each automatically saved directory from a separate location
+on the host. Go, npm, uv and Cargo coordinate their own writes. Cove mounts
+Cargo’s two package lock files alongside the registry so every Cargo process
+uses the same locks.
+
+`--cache-write` takes an exclusive lock and mounts the base cache directly.
+`--no-cache` uses a fresh tmpfs and skips both the shared mounts and lock.
+
+[Cache mounts](../src/cache.blood) · [Workspace, environment and launch](../src/main.blood)
 
 ## 3. Restrict the process and start Bun
 

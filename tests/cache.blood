@@ -1,0 +1,75 @@
+namespace smoke
+
+priv fn cache_upgrade(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let old = s.clone()
+    old.state = "${s.root}/old"
+    let base = "${old.state}/cache"
+    std.sys.Fs.create_dir_mode(old.state, 0o700)?
+    std.sys.Fs.create_dir_mode(base, 0o700)?
+    std.sys.Fs.create_dir("$base/go")?
+    let go_inode = std.sys.Fs.stat("$base/go")?.inode
+    std.sys.Fs.make_dir_all("$base/npm/_cacache")?
+    std.sys.write_text("$base/npm/_cacache/marker", "old")?
+    let inode = std.sys.Fs.stat("$base/npm/_cacache/marker")?.inode
+    // A symlink in the legacy layout must never be followed on the host.
+    std.sys.Fs.symlink(s.other, "$base/xdg")?
+    let _ = expect(old, ["--", "true"], Options { code: 125, error: "cache directory" })?
+    check(std.sys.Fs.stat("${old.state}/shared.tmp/go")?.inode == go_inode, "missing staged module cache")?
+    std.sys.Fs.remove("$base/xdg")?
+    let _ = run(old, ["--no-cache", "--", "test", "!", "-e", "/cache/npm/_cacache/marker"])?
+    check(!std.sys.Fs.exists("${old.state}/shared")?, "disposable run migrated shared state")?
+    let _ = run(old, ["--cache-write", "--", "bash", "-ec", r#"
+        test "$(cat /cache/npm/_cacache/marker)" = old
+        echo warm >/cache/npm/_cacache/marker
+    "#])?
+    let value = run(old, ["--packages", "nodejs", "--", "bash", "-ec", r#"
+        stat -c %i /cache/npm/_cacache/marker
+        cat /cache/npm/_cacache/marker
+    "#])?
+    check(value == "$inode\nwarm\n", "cached data lost or copied on upgrade")?
+    check(std.sys.Fs.stat("${old.state}/shared/go")?.inode == go_inode, "lost staged cache on retry")?
+    check(!std.sys.Fs.exists("$base/npm/_cacache/marker")?, "live cache left in overlay base")?
+    std.sys.Stdio.write_out("ok: cache upgrade and reuse after exclusive writes\n")?
+}
+
+priv fn npm_cache(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let a = "${s.work}/npm"
+    let b = "${s.other}/npm"
+    workspace(a)?
+    workspace(b)?
+    let manifest = r#"{"private":true,"dependencies":{"fixture":"1.0.0"}}"#
+    for dir in [a.clone(), b.clone()] { std.sys.write_text("$dir/package.json", manifest)? }
+    let install: Vec<str> = ["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts",
+        "--fetch-retries=0", "--registry=http://127.0.0.1:46251/"]
+    let online: Vec<str> = ["--packages", "nodejs,pnpm", GROUP, "npm", "--", "./fixture", "--fixture", "pnpm"]
+    online.append_cloned(install)
+    let _ = expect(s, online, Options { cwd: a.clone() })?
+    let _ = std.sys.Fs.copy_file("$a/package-lock.json", "$b/package-lock.json")?
+    let offline: Vec<str> = ["--packages", "nodejs", "--"]
+    offline.append_move(move install)
+    offline.push("--offline")
+    let _ = expect(s, offline, Options { cwd: b.clone() })?
+    check(text("$b/node_modules/fixture/value")? == "offline", "missing cached npm package")?
+    let _ = run(s, ["--packages", "nodejs", "--", "bash", "-ec", r#"
+        test -d /cache/npm/_cacache/content-v2
+        test ! -d /cache/npm/_logs
+    "#])?
+    let _ = run(s, ["--no-cache", "--network", "--packages", "nodejs", "--", "bash", "-ec", r#"
+        test ! -e /cache/npm/_cacache/content-v2
+        test ! -e /cache/marker
+        test -n "$HTTPS_PROXY"
+    "#])?
+    std.sys.Stdio.write_out("ok: automatic npm content reuse, temporary logs and empty network cache\n")?
+}
+
+priv fn uv_cache(s: Suite) needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let _ = expect(s, ["--packages", "uv", "--", "bash", "-ec", r#"
+        test "$(uv cache dir)" = "$UV_CACHE_DIR"
+        echo saved >"$UV_CACHE_DIR/marker"
+    "#], Options { seconds: 600 })?
+    let saved = expect(s, ["--packages", "uv", "--", "bash", "-ec", r#"cat "$UV_CACHE_DIR/marker""#],
+        Options { cwd: s.other.clone() })?
+    check(saved == "saved\n", "missing uv cache")?
+    let _ = run(s, ["--no-cache", "--packages", "uv", "--", "bash", "-ec", r#"test ! -e "$UV_CACHE_DIR/marker""#])?
+    std.sys.Stdio.write_out("ok: uv cache across workspaces\n")?
+}

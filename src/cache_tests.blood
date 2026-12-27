@@ -1,0 +1,12 @@
+namespace cove
+
+test "share only caches for selected tools, including versioned Go and Node.js" {
+    assert uses_cache(["go_1_27"], "go")
+    assert uses_cache(["nodejs_24", "pnpm"], "nodejs")
+    assert uses_cache(["nodejs-slim.npm"], "nodejs")
+    assert uses_cache(["cargo", "rustc"], "cargo")
+    assert uses_cache(["uv"], "uv")
+    for dir in SHARED_CACHES {
+        assert !uses_cache(["pnpm", "bun", "gopls", "nodejs_24.pkgs.typescript"], dir.tool)
+    }
+}

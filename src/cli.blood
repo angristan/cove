@@ -13,22 +13,28 @@ priv enum Network {
 @derive(Copy)
 priv enum GroupKind { Loopback, Browser }
 
+@derive(Copy)
+priv enum CacheMode { Auto, Exclusive, Disposable }
+
 priv struct Options {
     packages: Vec<str> = []
     network: Network = .Offline
-    cache_write: bool = false
+    cache: CacheMode = .Auto
     command: Vec<str> = []
 }
 
 priv fn usage() -> str {
     std.text.join([
-        "cove [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write] -- COMMAND [ARG...]",
+        "cove [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
         "Mount the current directory read-write at /workspace with a disposable HOME.",
         "--packages       Select pinned nixpkgs attributes by dotted path. Host Nix may fetch or build tools even offline.",
         "--group          Share private loopback with live jobs in this directory and group.",
         "--browser-group  Share a separate private group where Chromium reports online without internet.",
         "--network        Enable the HTTPS CONNECT proxy for public destinations.",
-        "--cache-write    Lock the cache exclusively to persist changes. Otherwise writes are temporary.",
+        "By default, share caches for Go modules and builds, npm content, uv and the Cargo registry.",
+        "Other /cache writes are temporary. Cache mode is independent of network access.",
+        "--cache-write    Lock /cache exclusively and persist all changes.",
+        "--no-cache       Start with empty, disposable sandbox caches.",
         "Only run trusted commands; review workspace and shared cache data before networking.",
     ], "\n")
 }
@@ -59,7 +65,11 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
         } else if flag == "--network" {
             proxy = true
         } else if flag == "--cache-write" {
-            opt.cache_write = true
+            if opt.cache is .Disposable { fail Failure { message: usage() } }
+            opt.cache = .Exclusive
+        } else if flag == "--no-cache" {
+            if opt.cache is .Exclusive { fail Failure { message: usage() } }
+            opt.cache = .Disposable
         } else if (flag == "--group" || flag == "--browser-group") && i < args.len() {
             if opt.network is .Group { .. } { fail Failure { message: usage() } }
             label(args[i])?

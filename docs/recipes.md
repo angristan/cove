@@ -64,7 +64,7 @@ cove --network --cache-write --packages nodejs,pnpm -- \
 cove --packages nodejs,pnpm -- pnpm test
 ```
 
-`--network` enables the proxy. `--cache-write` saves downloaded packages
+`--network` enables the proxy. `--cache-write` saves pnpm’s downloaded packages
 for future installs. Omit `--cache-write` if a development server is running
 with the same state directory. The installed `node_modules` stays in the project
 either way.
@@ -87,10 +87,36 @@ apply to `--network`. Nix uses the host’s network to provision tools.
 
 ## Reuse a cache
 
-By default, each command gets a disposable writable layer over the shared
-cache. This also applies to `--network`, so downloads can run alongside
-tests and servers. Use `--cache-write` to update the shared cache online or
-offline. The writer needs exclusive access until it exits.
+Request a tool with `--packages` and Cove shares the following directories
+between commands using the same state directory. Multiple builds can read
+and update these caches at the same time, even while a server is running.
+
+| Package | Automatically saved | Path inside Cove |
+| --- | --- | --- |
+| `go` | Modules and compiled packages | `/cache/go`, `/cache/xdg/go-build` |
+| `nodejs` | npm’s content cache | `/cache/npm/_cacache` |
+| `uv` | uv’s cache | `/cache/uv` |
+| `cargo` | Registry index, downloads and sources | `/cache/cargo-registry` |
+
+For example, `cove --packages go -- go test ./...` can reuse compiled
+dependencies from another checkout. Cargo’s `target/` and `node_modules/`
+stay in the project. Cargo’s home configuration, credentials and Git
+checkouts disappear when the command exits.
+
+Choose a cache mode independently of `--network`:
+
+- **Default:** Changes to the directories above persist when you request
+  the corresponding tool. Other writes under `/cache` are temporary,
+  including pnpm’s store, Bun’s cache and npm logs.
+- **`--cache-write`:** Save all writes under `/cache`. This requires
+  exclusive access. Use it for [pnpm installs](#downloads).
+- **`--no-cache`:** Start with an empty `/cache` and discard it on exit.
+  This works even during an exclusive install. It leaves Nix tool reuse
+  and project files unchanged.
+
+Treat shared caches as writable by every command that mounts them. A
+command can change what a later build reads. Use a separate state directory
+for projects you trust differently, and keep it on a local filesystem.
 
 This example demonstrates the difference without downloading anything:
 
@@ -102,10 +128,8 @@ cove -- cat /cache/example
 # saved
 ```
 
-Cove points npm, pnpm, uv, Go modules and the XDG cache at `/cache`.
-Requesting `cargo` also maps Cargo’s registry there. Its configuration,
-credentials and Git checkouts stay in the disposable home. Other tools may
-need an explicit cache directory.
+Cove sets `XDG_CACHE_HOME` to `/cache/xdg`. Tools that write elsewhere
+under the temporary home may need an explicit cache directory.
 
 With a populated, private pnpm cache on the same filesystem as the project,
 you can request reflinks on filesystems such as Btrfs:
@@ -128,10 +152,32 @@ Without `SANDBOX_STATE`, Cove uses `$XDG_STATE_HOME/cove` if `XDG_STATE_HOME`
 is an absolute path. Otherwise it uses `~/.local/state/cove`. Changing the
 state directory leaves existing caches and roots in their original location.
 
-`cache/` holds package-manager data.
+On the host, `shared/` holds the automatic caches and `cache/` holds the
+rest. On the first cached run after upgrading, Cove moves existing automatic
+caches into `shared/` without copying them. Stop older Cove commands using
+that state directory before upgrading. Use a separate state directory if
+you still need to run an older version.
+
 `tools/` holds manifests and Nix garbage collection roots. When no launchers
 use the state directory, you can remove obsolete pin directories under
 `tools/` to release their roots. Nix can then collect unused store paths.
+
+### Clear a shared cache
+
+The automatic cache directories are mount points. `go clean -modcache`
+and `npm cache clean --force` can report `device or resource busy` when
+they try to remove the mount point itself. To clear one cache, stop other
+commands using that state directory and delete its contents instead:
+
+```sh
+# Go modules (downloaded sources can be read-only)
+cove --cache-write -- bash -ec 'chmod -R u+w /cache/go; find /cache/go -mindepth 1 -delete'
+
+# npm downloads
+cove --cache-write -- find /cache/npm/_cacache -mindepth 1 -delete
+```
+
+For a single cold build, use `--no-cache` to leave saved data intact.
 
 ## Share a local server
 

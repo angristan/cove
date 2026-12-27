@@ -31,10 +31,14 @@ priv fn suite(args: Vec<str>)
     groups(s)?
     cancellation(s)?
     caches(s)?
+    cache_upgrade(s)?
+    npm_cache(s)?
     if args.len() == 2 {
+        uv_cache(s)?
         jekyll(s)?
         loader(s)?
         cargo(s)?
+        go_cache(s)?
         playwright(s)?
     }
 }

@@ -103,7 +103,16 @@ through a default gateway on the host. Wi-Fi, Ethernet and virtual
 interfaces work without specifying a device name.
 
 **Uploads are possible.** Check the project and shared cache for secrets.
-Cache changes are temporary unless you add `--cache-write`. See the
+
+## Caching
+
+Cove automatically reuses Go builds and modules, npm downloads, uv’s cache
+and Cargo’s registry across trusted projects. These commands can run in
+parallel. For other caches, including pnpm’s store, use `--cache-write`
+to save changes. Use `--no-cache` to start with empty, temporary caches.
+Neither flag affects files in your project or the tools Nix provides.
+
+See [which caches persist](docs/recipes.md#reuse-a-cache) and the
 [pnpm install example](docs/recipes.md#downloads).
 
 ## Guides

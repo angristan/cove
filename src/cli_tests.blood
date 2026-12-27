@@ -3,7 +3,7 @@ namespace cove
 test "pass through command words after the separator" {
     let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
     assert opts.network is .Proxy
-    assert !opts.cache_write
+    assert opts.cache is .Auto
     assert opts.packages == ["nodejs", "pnpm"]
     assert opts.command == ["printf", "", "--group", "a b"]
 }
@@ -39,14 +39,28 @@ test "reject ambiguous policy and path components" {
     assert (try parse(["--"])).is_err()
 }
 
-test "group kind and cache writes are independent" {
+test "group kind and cache mode are independent" {
     let normal = parse(["--group", "app", "--", "true"])?
     assert normal.network is .Group { name, kind: .Loopback } && name == "app"
-    assert !normal.cache_write
+    assert normal.cache is .Auto
     let browser = parse(["--cache-write", "--browser-group", "app", "--", "true"])?
     assert browser.network is .Group { name, kind: .Browser } && name == "app"
-    assert browser.cache_write
+    assert browser.cache is .Exclusive
     assert parse(["--", "true"])?.network is .Offline
+}
+
+test "cache flags allow repeats independently of network access" {
+    let exclusive = parse(["--cache-write", "--cache-write", "--", "true"])?
+    assert exclusive.cache is .Exclusive
+    assert exclusive.network is .Offline
+    let disposable = parse(["--no-cache", "--network", "--no-cache", "--", "true"])?
+    assert disposable.cache is .Disposable
+    assert disposable.network is .Proxy
+}
+
+test "reject conflicting cache flags in either order" {
+    assert (try parse(["--cache-write", "--no-cache", "--", "true"])).is_err()
+    assert (try parse(["--no-cache", "--cache-write", "--", "true"])).is_err()
 }
 
 test "network flags preserve repeat and conflict behavior in either order" {

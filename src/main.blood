@@ -85,7 +85,7 @@ priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
 priv fn run(move opt: Options, move exe: str) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
         fails { Failure, std.sys.IoError } {
-    let Options { packages, network, cache_write, command } = move opt
+    let Options { packages, network, cache, command } = move opt
     let work = std.sys.Fs.resolve(".")?
     let state = state_dir(work)?
     let cmd: Vec<str> = [
@@ -99,29 +99,31 @@ priv fn run(move opt: Options, move exe: str) -> u8
         "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
     mount_tools(mut cmd, state, packages, network is .Proxy)?
-    // Only the registry survives. Cargo's config, credentials and bin stay in tmpfs.
+    // Keep Cargo's config, credentials and bin in the disposable home.
     if packages.contains("cargo") {
         cmd.append_move(["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
     }
     workspace(mut cmd)?
     environment(mut cmd)
-    let cache = "$state/cache"
-    private_dir(cache)?
-    let mode: std.os.FlockMode = if cache_write { .ExclusiveNonBlocking } else { .SharedNonBlocking }
-    let lock = lock_file("$state/cache.lock", mode)?
-    defer std.os.close_quiet(move lock)
-    if cache_write {
-        cmd.append_move(["--bind", cache, "/cache"])
-    } else {
-        cmd.append_move(["--overlay-src", cache, "--tmp-overlay", "/cache"])
+    if cache is .Disposable {
+        cmd.append_move(["--tmpfs", "/cache"])
+        return dispatch(move cmd, state, -1, move network, move command)?
     }
+    let lock = mount_cache(mut cmd, state, packages, cache)?
+    defer std.os.close_quiet(move lock)
+    dispatch(move cmd, state, lock.borrow().raw_fd(), move network, move command)?
+}
+
+priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Network, move command: Vec<str>) -> u8
+        needs { Linux, std.sys.ProcSys, std.sys.Fs, std.os.Libc }
+        fails { Failure, std.sys.IoError } {
     // Keep the membership lock or proxy alive until Bubblewrap exits.
     match move network {
-        .Offline => sandbox(move cmd, lock, .Offline, move command)?,
+        .Offline => sandbox(move cmd, sync_fd, .Offline, move command)?,
         .Proxy => {
             let proxy = start_proxy(mut cmd, state)?
             defer stop_proxy(move proxy)
-            sandbox(move cmd, lock, .Proxy, move command)?
+            sandbox(move cmd, sync_fd, .Proxy, move command)?
         },
         .Group { name, kind } => {
             let meta = std.sys.Fs.stat(".")?
@@ -131,15 +133,15 @@ priv fn run(move opt: Options, move exe: str) -> u8
             let member = join(dir, kind)?
             defer std.sys.Fs.close_quiet(move member)
             cmd.push("--share-net")
-            sandbox(move cmd, lock, .Group, move command)?
+            sandbox(move cmd, sync_fd, .Group, move command)?
         },
     }
 }
 
-priv fn sandbox(move cmd: Vec<str>, lock: std.os.Fd, policy: Policy, move command: Vec<str>) -> u8
+priv fn sandbox(move cmd: Vec<str>, fd: i32, policy: Policy, move command: Vec<str>) -> u8
         needs { Linux, std.sys.ProcSys } fails { Failure } {
-    let fd = lock.borrow().raw_fd()
-    cmd.append_move(["--sync-fd", "$fd", "--remount-ro", "/", "--", "/run/launch", "inside", policy.name()])
+    if fd >= 0 { cmd.append_move(["--sync-fd", "$fd"]) }
+    cmd.append_move(["--remount-ro", "/", "--", "/run/launch", "inside", policy.name()])
     cmd.append_move(move command)
     let pid = spawn(Child { args: cmd, sync_fd: fd, supervised: true })?
     wait(pid)?
