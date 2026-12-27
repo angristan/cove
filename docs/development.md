@@ -1,6 +1,6 @@
 # Build and test Cove
 
-Use a regular account on Linux. The [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.23#readme)
+Use a regular account on Linux. The [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.25#readme)
 requires x86-64-v3 or an ARM64 CPU such as Graviton2 or the Raspberry Pi 5’s
 Cortex-A76. ARM64 support is experimental.
 

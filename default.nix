@@ -12,8 +12,8 @@ let
   name = if smoke then "cove-smoke" else "cove";
   sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
-    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/2fc168fc7611d011ecacc20c7e6a6d3ed063c89d";
-    sha256 = "sha256-rFxUX2vnhxBxir5emSfFzsl7OulWr1fCm47GN60twWY=";
+    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/ce933903670d402ed4b2dcd1040fa4c2501c8c09";
+    sha256 = "sha256-t3n9tYW7bHJ3ZwA9OkbWI+EG/zG1sIAizRPB30V/Keo=";
   };
   blood = (import bloodNix { inherit pkgs; }).blood.override {
     callPackage =
@@ -31,7 +31,7 @@ let
         package;
   };
 in
-assert blood.version == "0.0.23";
+assert blood.version == "0.0.25";
 assert builtins.elem system [
   "x86_64-linux"
   "aarch64-linux"
