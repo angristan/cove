@@ -41,7 +41,7 @@ priv fn command(s: Suite, args: Vec<str>, opts: Options) -> std.sys.Command {
         cmd.args = ["-ec", opts.shell.clone(), "_", s.cli.clone()]
     }
     if !opts.short { cmd.args.push("run") }
-    cmd.args.append_move(args.clone())
+    cmd.args.append_cloned(args)
     cmd.cwd = if opts.cwd.is_empty() { s.work.clone() } else { opts.cwd.clone() }
     let env = s.env.clone()
     env.push("SANDBOX_STATE=${s.state}")

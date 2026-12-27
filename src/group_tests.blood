@@ -1,0 +1,9 @@
+namespace cove
+
+test "Linux x86-64 group policy layouts" {
+    assert std.mem.size_of<Flock>() == 32
+    assert std.mem.size_of<IfReq>() == 40
+    assert std.mem.align_of<IfReq>() == 8
+    assert std.mem.size_of<CapHeader>() == 8
+    assert std.mem.size_of<CapData>() == 24
+}

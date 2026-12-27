@@ -13,8 +13,6 @@ priv extern service Linux {
     fn pid() -> i32 = "getpid"
     fn parent() -> i32 = "getppid"
     fn umask(mask: u32) -> u32 = "umask"
-    fn close(fd: i32) -> i32 = "close"
-    fn read(fd: i32, mut buffer: [u8]) -> i64 fails { std.os.Errno } = "read"
     fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
     fn setns(fd: i32, flags: i32) -> i32 fails { std.os.Errno } = "setns"
     fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
@@ -32,7 +30,7 @@ priv extern service Linux {
 }
 
 // Keep private descriptors above stdio even when a caller closed a stream.
-fn prepare() needs { Linux, std.os.Libc } fails { Failure } {
+priv fn prepare() needs { Linux, std.os.Libc } fails { Failure } {
     try {
         for i in 0..3 {
             let fd = i.to_i32()
@@ -50,25 +48,20 @@ fn prepare() needs { Linux, std.os.Libc } fails { Failure } {
 }
 
 // Recheck the parent after arming the signal in case it exited during spawn.
-fn watch_parent(pid: str) needs { Linux } fails { Failure } {
+priv fn watch_parent(pid: str) needs { Linux } fails { Failure } {
     if (try Linux.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64(), 0, 0, 0)).is_err() || pid != "${Linux.parent()}" {
         fail Failure { message: "launcher exited during startup" }
     }
 }
 
-fn close_fd(fd: i32) needs { Linux } {
-    let _rc = Linux.close(fd)
-}
-
-priv fn acquire(path: str, op: i32) -> i32 needs { Linux, std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
-    let flags = std.os.O_CREAT | std.os.O_RDWR | std.os.O_CLOEXEC | O_NOFOLLOW
-    let fd = std.os.Libc.open(path, flags, 0o600)?
-    errdefer close_fd(fd)
+priv fn acquire(path: str, mode: std.os.FlockMode) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let flags = std.os.O_CREAT | std.os.O_RDWR | O_NOFOLLOW
+    let fd = std.os.open(path, flags, 0o600)?
+    errdefer std.os.close_quiet(move fd)
     // Bubblewrap may report exit just before PID 1 closes --sync-fd.
     let retries: u32 = 0
     loop {
-        if (try std.os.Libc.flock(fd, op)) is .Err(e) {
-            if e.code == std.os.EINTR { continue }
+        if (try std.os.flock(fd, mode)) is .Err(e) {
             if e.code != std.os.EAGAIN || retries >= 10 { fail e }
             std.sys.Clock.sleep(std.time.Duration { ns: 1000000 })
             retries += 1
@@ -78,8 +71,8 @@ priv fn acquire(path: str, op: i32) -> i32 needs { Linux, std.os.Libc, std.sys.C
     }
 }
 
-fn lock_file(path: str, op: i32) -> i32 needs { Linux, std.os.Libc, std.sys.Clock } fails { Failure } {
-    acquire(path, op) catch {
+priv fn lock_file(path: str, mode: std.os.FlockMode) -> std.os.Fd needs { std.os.Libc, std.sys.Clock } fails { Failure } {
+    acquire(path, mode) catch {
         e => {
             if e.code == std.os.EAGAIN { fail Failure { message: "sandbox cache busy" } }
             fail Failure { message: "cannot lock $path (errno ${e.code})" }

@@ -149,7 +149,7 @@ priv fn read_group() needs { std.os.Libc, std.sys.Clock } fails { Failure, std.o
     std.os.print("$value\n")?
 }
 
-fn network(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Failure, std.sys.IoError } {
+priv fn network(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Failure, std.sys.IoError } {
     try {
         match args[0] {
             "descriptors" if args.len() == 3 => descriptors(args[1], args[2])?

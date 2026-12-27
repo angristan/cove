@@ -1,0 +1,17 @@
+namespace cove
+
+test "Linux Landlock rule layouts" {
+    assert std.mem.size_of<Ruleset>() == 24
+    assert std.mem.size_of<PathBeneath>() == 12
+    assert std.mem.size_of<NetPort>() == 16
+}
+
+test "the guest accepts only the launcher's network policies" {
+    assert Policy.Offline.name() == "offline"
+    assert Policy.Proxy.name() == "proxy"
+    assert Policy.Group.name() == "group"
+    assert Policy.from_name("offline") is .Some(.Offline)
+    assert Policy.from_name("proxy") is .Some(.Proxy)
+    assert Policy.from_name("group") is .Some(.Group)
+    assert Policy.from_name("unknown").is_none()
+}

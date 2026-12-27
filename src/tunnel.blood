@@ -81,29 +81,14 @@ priv fn tunnel(upstream: i32) needs { Socket, std.sys.Clock } {
 }
 
 // Only the worker sees the untrusted request. Never log client data.
-fn serve_connect() needs { Linux, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, Socket, Resolver, Dial } {
+priv fn serve_connect()
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, Socket, Resolver, Dial } {
     let result = try { upstream(request(0)?)? }
-    if result is .Ok(fd) {
-        defer close_fd(fd)
-        tunnel(fd)
+    let .Ok(fd) = result else {
+        // A client may already have disconnected while the lookup was running.
+        let _sent = Socket.send(0, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", SEND_FLAGS) ?? 0
         return
     }
-    // A client may already have disconnected while the lookup was running.
-    let _sent = Socket.send(0, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", SEND_FLAGS) ?? 0
-}
-
-test "CONNECT reads only the first line and enforces the header limit" {
-    provide { Socket, std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live } {
-        let (client, server) = std.sys.Unix.pair()?
-        defer std.sys.Net.close_quiet(move client)
-        defer std.sys.Net.close_quiet(move server)
-        let fd = server.borrow().raw_fd()
-        let line = "CONNECT example.org:443 HTTP/1.1"
-        std.sys.Net.send(client, "$line\r\nHost: ignored\r\n\r\n")?
-        assert request(fd)? == line
-        std.sys.Net.send(client, "$line\r\n\r\nearly data")?
-        assert (try request(fd)).is_err()
-        std.sys.Net.send(client, std.text.repeat("x", 8192))?
-        assert (try request(fd)).is_err()
-    }
+    defer std.sys.Net.close_quiet(move fd)
+    tunnel(fd.borrow().raw_fd())
 }

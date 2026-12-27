@@ -1,32 +1,29 @@
 namespace cove
 
-fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { Failure } {
+priv fn pipe() -> (std.os.Fd, std.os.Fd) needs { std.sys.ProcSys } fails { Failure } {
     let pair = std.sys.PipePair { read: -1, write: -1 }
-    let _rc = std.sys.ProcSys.pipe2(mut pair, 0o2000000) catch {
+    let _rc = std.sys.ProcSys.pipe2(mut pair, std.os.O_CLOEXEC) catch {
         e => fail Failure { message: "pipe2 (errno ${e.code})" }
     }
-    pair
+    (std.os.from_raw(pair.read), std.os.from_raw(pair.write))
 }
 
-fn read_pipe(fd: i32, line: bool) -> str needs { Linux } fails { Failure } {
+priv fn read_pipe(fd: std.os.Fd, line: bool) -> str needs { std.os.Libc } fails { Failure } {
     let data = std.bytes.Bytes.new()
     let buf = Vec.filled<u8>(8192, 0)
     loop {
-        let n = Linux.read(fd, mut buf) catch {
-            e => {
-                if e.code == std.os.EINTR { continue }
-                fail Failure { message: "read pipe (errno ${e.code})" }
-            }
+        let n = fd.read(mut buf) catch {
+            e => fail Failure { message: "read pipe (errno ${e.code})" }
         }
         if n == 0 { break }
-        data.push_bytes(buf[..n.to_u64()])
-        if line && buf[n.to_u64() - 1] == '\n' { break }
+        data.push_bytes(buf[..n])
+        if line && buf[n - 1] == '\n' { break }
         if data.len() > 16777216 { fail Failure { message: "unexpectedly large helper output" } }
     }
     data.to_str() catch { std.Malformed { .. } => fail Failure { message: "invalid helper output" } }
 }
 
-struct Child {
+priv struct Child {
     args: Vec<str>
     env: Vec<str> = []
     cwd: str = ""
@@ -50,35 +47,37 @@ priv fn destroy(mut actions: std.sys.SpawnActions) needs { std.sys.ProcSys } {
     let _rc = std.sys.ProcSys.actions_destroy(mut actions)
 }
 
-fn spawn(child: Child) -> i32 needs { Linux, std.sys.ProcSys } fails { Failure } {
+priv fn spawn(move child: Child) -> i32 needs { Linux, std.sys.ProcSys } fails { Failure } {
+    let Child { args, env, cwd, input, output, sync_fd, supervised } = move child
     let actions = std.sys.SpawnActions { words: [0; 12] }
     if std.sys.ProcSys.actions_init(mut actions) != 0 { fail Failure { message: "cannot initialize spawn actions" } }
     defer destroy(mut actions)
-    if child.input != 0 { redirect(mut actions, child.input, 0)? }
-    if child.output != 1 { redirect(mut actions, child.output, 1)? }
-    if child.sync_fd >= 0 {
+    if input != 0 { redirect(mut actions, input, 0)? }
+    if output != 1 { redirect(mut actions, output, 1)? }
+    if sync_fd >= 0 {
         // POSIX spawn dup2(fd, fd) clears CLOEXEC in the child only.
-        redirect(mut actions, child.sync_fd, child.sync_fd)?
+        redirect(mut actions, sync_fd, sync_fd)?
     }
-    if !child.cwd.is_empty() && std.sys.actions_dir(mut actions, child.cwd) != 0 {
+    if !cwd.is_empty() && std.sys.actions_dir(mut actions, cwd) != 0 {
         fail Failure { message: "cannot set child working directory" }
     }
-    let args: Vec<str> = []
-    if child.supervised {
-        add(mut args, ["/proc/self/exe", "__child", "${Linux.pid()}"])
+    let argv: Vec<str> = []
+    if supervised {
+        argv.append_move(["/proc/self/exe", "__child", "${Linux.pid()}"])
     }
-    add(mut args, child.args)
+    let program = args[0].clone()
+    argv.append_move(move args)
     let pid = std.sys.SpawnPid { value: 0 }
-    let rc = std.sys.ProcSys.spawn_attrs(mut pid, args[0], .Some(actions), .None, args, child.env) catch {
-        e => fail Failure { message: "cannot spawn ${child.args[0]} (errno ${e.code})" }
+    let rc = std.sys.ProcSys.spawn_attrs(mut pid, argv[0], .Some(actions), .None, argv, env) catch {
+        e => fail Failure { message: "cannot spawn $program (errno ${e.code})" }
     }
-    if rc != 0 || pid.value <= 0 { fail Failure { message: "could not start ${child.args[0]} ($rc)" } }
+    if rc != 0 || pid.value <= 0 { fail Failure { message: "could not start $program ($rc)" } }
     pid.value
 }
 
 // posix_spawn has no pre-exec callback. The child arms its own death
 // signal, checking the parent again in case cancellation raced setup.
-fn child_exec(args: Vec<str>) needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+priv fn child_exec(args: Vec<str>) needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
     if args.len() < 3 { fail Failure { message: "missing child arguments" } }
     watch_parent(args[1])?
     let path = args[2]
@@ -91,7 +90,7 @@ fn child_exec(args: Vec<str>) needs { Linux, std.sys.ProcSys, std.sys.Env } fail
     }
 }
 
-fn wait(pid: i32) -> u8 needs { std.sys.ProcSys } fails { Failure } {
+priv fn wait(pid: i32) -> u8 needs { std.sys.ProcSys } fails { Failure } {
     let status = std.sys.SpawnStatus { value: 0 }
     loop {
         let _rc = std.sys.ProcSys.wait(pid, mut status, 0) catch {
@@ -109,18 +108,18 @@ fn wait(pid: i32) -> u8 needs { std.sys.ProcSys } fails { Failure } {
     }
 }
 
-fn output(argv: Vec<str>) -> str needs { Linux, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+priv fn output(move argv: Vec<str>) -> str needs { Linux, std.os.Libc, std.sys.ProcSys, std.sys.Env } fails { Failure } {
     let env: Vec<str> = []
     for key in ["HOME", "USER", "LOGNAME", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "NIX_REMOTE", "NIX_SSL_CERT_FILE"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
-    let pair = pipe()?
-    defer close_fd(pair.read)
-    let pid = spawn(Child { args: argv.clone(), env, cwd: "/", input: -1, output: pair.write, supervised: true }) catch {
-        e => { close_fd(pair.write); fail e }
+    let (reader, writer) = pipe()?
+    defer std.os.close_quiet(move reader)
+    let pid = {
+        defer std.os.close_quiet(move writer)
+        spawn(Child { args: argv, env, cwd: "/", input: -1, output: writer.borrow().raw_fd(), supervised: true })?
     }
-    close_fd(pair.write)
-    let result = read_pipe(pair.read, false)?
+    let result = read_pipe(reader, false)?
     if wait(pid)? != 0 { fail Failure { message: "could not provision pinned Nix package" } }
     result
 }

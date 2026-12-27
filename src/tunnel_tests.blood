@@ -1,0 +1,17 @@
+namespace cove
+
+test "CONNECT reads only the first line and enforces the header limit" {
+    provide { Socket, std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        let fd = server.borrow().raw_fd()
+        let line = "CONNECT example.org:443 HTTP/1.1"
+        std.sys.Net.send(client, "$line\r\nHost: ignored\r\n\r\n")?
+        assert request(fd)? == line
+        std.sys.Net.send(client, "$line\r\n\r\nearly data")?
+        assert (try request(fd)).is_err()
+        std.sys.Net.send(client, std.text.repeat("x", 8192))?
+        assert (try request(fd)).is_err()
+    }
+}

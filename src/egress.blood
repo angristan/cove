@@ -78,15 +78,12 @@ priv struct Route {
 
 priv fn one_route(text: str) -> Route fails { Denied } {
     let rows = std.json.decode<Vec<Route>>(text) catch { _ => fail Denied {} }
-    if rows.len() != 1 || rows[0].kind != "unicast" || rows[0].gateway.is_empty() { fail Denied {} }
-    rows[0].clone()
+    let .Some(row) = rows.try_pop() else { fail Denied {} }
+    if !rows.is_empty() || row.kind != "unicast" || row.gateway.is_empty() { fail Denied {} }
+    row
 }
 
-priv fn route(args: Vec<str>) -> Route needs { std.sys.Process } fails { Denied } {
-    let cmd = std.sys.command(config("IP"))
-    cmd.args = ["-j", "-4", "route"]
-    add(mut cmd.args, args)
-    cmd.timeout_ns = 3000000000
+priv fn route(cmd: std.sys.Command) -> Route needs { std.sys.Process } fails { Denied } {
     let result = std.sys.Process.run(cmd) catch { _ => fail Denied {} }
     one_route(result.stdout)?
 }
@@ -95,88 +92,25 @@ priv fn check_routes(base: Route, unbound: Route, bound: Route) fails { Denied }
     if unbound != base || bound != base { fail Denied {} }
 }
 
-priv fn uplink(address: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Denied } {
-    let base = route(["show", "default"])?
+priv fn uplink(move address: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Denied } {
+    let cmd = std.sys.command(config("IP"))
+    cmd.timeout_ns = 3000000000
+    cmd.args = ["-j", "-4", "route", "show", "default"]
+    let base = route(cmd)?
     let dev = base.dev
     if !dev.starts_with("en") || !(std.sys.Fs.exists("/sys/class/net/$dev/device") ?? false) { fail Denied {} }
-    let query: Vec<str> = ["get", address.clone(), "ipproto", "tcp", "dport", "443"]
+    cmd.args = ["-j", "-4", "route", "get", move address, "ipproto", "tcp", "dport", "443"]
     // Policy routing can change when a socket is bound to an interface.
-    let unbound = route(query)?
-    add(mut query, ["oif", dev.clone()])
-    check_routes(base, unbound, route(query)?)?
-    dev.clone()
+    let unbound = route(cmd)?
+    cmd.args.append_move(["oif", dev.clone()])
+    check_routes(base, unbound, route(cmd)?)?
+    base.dev
 }
 
-priv fn upstream(line: str) -> i32 needs { Resolver, Dial, std.sys.Net, std.sys.Process, std.sys.Fs } fails { Denied } {
+priv fn upstream(line: str) -> std.os.Fd
+    needs { Resolver, Dial, std.sys.Net, std.sys.Process, std.sys.Fs } fails { Denied } {
     let host = destination(line)?
     let ip = resolve_v4(host)?
     let dev = uplink(ip.text())?
     dial(ip, dev)?
-}
-
-test "CONNECT authority requires a qualified name and port 443" {
-    assert destination("CONNECT ExAmple.ORG.:443 HTTP/1.1")? == "example.org"
-    let label = std.text.repeat("a", 63)
-    let longest = "$label.$label.$label.${std.text.repeat("a", 61)}"
-    assert destination("CONNECT $longest:443 HTTP/1.1")? == longest
-    assert (try destination("CONNECT ${longest}a:443 HTTP/1.1")).is_err()
-    for line in [
-        "GET example.org:443 HTTP/1.1", "CONNECT example.org:80 HTTP/1.1",
-        "CONNECT localhost:443 HTTP/1.0", "CONNECT host.LOCAL.:443 HTTP/1.1",
-        "CONNECT foo.ts.net:443 HTTP/1.1", "CONNECT a..b:443 HTTP/1.0",
-        "CONNECT a.b:443 HTTP/1.1 extra", "CONNECT user@example.org:443 HTTP/1.1",
-    ] { assert (try destination(line)).is_err() }
-}
-
-test "reject private and mixed IPv4 responses and pin the first public answer" {
-    let first = std.sys.Ipv4Addr.parse("1.1.1.1")?.bits()
-    let second = std.sys.Ipv4Addr.parse("8.8.8.8")?.bits()
-    let local = std.sys.Ipv4Addr.parse("10.1.2.3")?.bits()
-    assert (try choose_v4([first, local])).is_err()
-    assert (try choose_v4([local, first])).is_err()
-    assert choose_v4([first, second])?.text() == "1.1.1.1"
-    provide { TestResolver } {
-        for addr in ["127.1", "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1",
-            "169.254.1.1", "172.31.0.1", "192.0.0.8", "192.0.2.1", "192.168.1.1",
-            "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.1.1.1", "255.255.255.255"] {
-            assert (try resolve_v4(addr)).is_err()
-        }
-        assert resolve_v4("192.0.0.9")?.text() == "192.0.0.9"
-    }
-}
-
-priv layer RouteTimeout: std.sys.Process needs { std.sys.Process } {
-    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
-        assert cmd.program == config("IP") && cmd.timeout_ns == 3000000000
-        fail std.sys.io(.TimedOut, cmd.program)
-    }
-    ..
-}
-
-test "a route timeout denies the request before dialing" {
-    provide { std.sys.Process.Test, std.sys.MemFs, TestResolver, TestDial(true, false), std.sys.Net.Live } {
-        provide { RouteTimeout } {
-            assert (try upstream("CONNECT 1.1.1.1:443 HTTP/1.1")).is_err()
-        }
-    }
-}
-
-test "both destination routes must use the default device and gateway" {
-    let base = Route { dev: "en0", gateway: "192.168.1.1" }
-    check_routes(base, base, base)?
-    for bad in [Route { dev: "tailscale0", gateway: "192.168.1.1" },
-        Route { dev: "en0", gateway: "192.168.1.2" }] {
-        assert (try check_routes(base, bad, base)).is_err()
-        assert (try check_routes(base, base, bad)).is_err()
-    }
-}
-
-test "ip must return one unicast route with a gateway" {
-    let base = one_route(r#"[{"dev":"en0","gateway":"192.168.1.1","flags":[]}]"#)?
-    assert base == Route { dev: "en0", gateway: "192.168.1.1" }
-    for text in ["[]", "invalid", r#"[{"dev":"en0"}]"#, r#"[{"dev":"en0","gateway":""}]"#,
-        r#"[{"dev":"en0","gateway":"192.168.1.1","type":"local"}]"#,
-        r#"[{"dev":"en0","gateway":"a"},{"dev":"en0","gateway":"b"}]"#] {
-        assert (try one_route(text)).is_err()
-    }
 }

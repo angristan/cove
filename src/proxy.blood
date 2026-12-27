@@ -1,25 +1,25 @@
 namespace cove
 
-@derive(Copy)
-struct Proxy {
+priv linear struct Proxy {
     pid: i32
-    writer: i32
+    writer: std.os.Fd
 }
 
 // Closing the only pipe writer also handles SIGKILL of the launcher.
 // The proxy removes its temporary socket directory on EOF.
-fn stop_proxy(proxy: Proxy) needs { Linux, std.sys.ProcSys } {
-    close_fd(proxy.writer)
-    let _status = try wait(proxy.pid)
+priv fn stop_proxy(move proxy: Proxy) needs { std.os.Libc, std.sys.ProcSys } {
+    let Proxy { pid, writer } = move proxy
+    std.os.close_quiet(move writer)
+    let _status = try wait(pid)
 }
 
-fn start_proxy(mut cmd: Vec<str>, state: str) -> Proxy
-        needs { Linux, std.sys.ProcSys, std.sys.Fs } fails { Failure, std.sys.IoError } {
-    let ready = pipe()?
-    defer close_fd(ready.read)
-    let proxy = spawn_proxy(state, ready.write)?
-    errdefer stop_proxy(proxy)
-    let path = read_pipe(ready.read, true)?.trim()
+priv fn start_proxy(mut cmd: Vec<str>, state: str) -> Proxy
+        needs { Linux, std.os.Libc, std.sys.ProcSys, std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let (reader, writer) = pipe()?
+    defer std.os.close_quiet(move reader)
+    let proxy = spawn_proxy(state, move writer)?
+    errdefer stop_proxy(move proxy)
+    let path = read_pipe(reader, true)?.trim()
     let parts = path.split("/")
     if parts.len() != 2 || !parts[0].starts_with("proxy-") || parts[1] != "connect" {
         fail Failure { message: "sandbox proxy did not start" }
@@ -28,28 +28,29 @@ fn start_proxy(mut cmd: Vec<str>, state: str) -> Proxy
     if std.sys.Fs.stat(socket)?.mode & 0o170000 != 0o140000 {
         fail Failure { message: "expected a Unix socket" }
     }
-    add(mut cmd, ["--ro-bind", socket, "/run/connect"])
+    cmd.append_move(["--ro-bind", socket, "/run/connect"])
     for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         setting(mut cmd, key, "http://127.0.0.1:3128")
     }
     proxy
 }
 
-priv fn spawn_proxy(state: str, writer: i32) -> Proxy needs { Linux, std.sys.ProcSys } fails { Failure } {
-    defer close_fd(writer)
-    let control = pipe()?
-    defer close_fd(control.read)
-    errdefer close_fd(control.write)
+priv fn spawn_proxy(state: str, move ready: std.os.Fd) -> Proxy
+        needs { Linux, std.os.Libc, std.sys.ProcSys } fails { Failure } {
+    defer std.os.close_quiet(move ready)
+    let (reader, writer) = pipe()?
+    defer std.os.close_quiet(move reader)
+    errdefer std.os.close_quiet(move writer)
     let pid = spawn(Child {
         args: ["/proc/self/exe", "__proxy"],
-        cwd: state.clone(), input: control.read, output: writer,
+        cwd: state.clone(), input: reader.borrow().raw_fd(), output: ready.borrow().raw_fd(),
     })?
-    Proxy { pid, writer: control.write }
+    Proxy { pid, writer }
 }
 
 // Started inside the private PID and network namespaces before Landlock:
 // only the relay should be able to connect to the external Unix socket.
-fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { Failure } {
+priv fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { Failure } {
     let pid = spawn(Child {
         args: [config("SOCAT"), "TCP4-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork", "UNIX-CONNECT:/run/connect"],
         input: -1, output: -1,
@@ -75,8 +76,8 @@ fn relay() needs { Linux, std.sys.ProcSys, std.sys.Net, std.sys.Clock } fails { 
 
 // Bind relative to the private state directory so long state paths fit in
 // sockaddr_un. The launcher owns the only writer on the control pipe.
-fn serve_proxy()
-        needs { Linux, Socket, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
+priv fn serve_proxy()
+        needs { Linux, std.os.Libc, Socket, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
         fails { Failure, std.sys.IoError } {
     let _term = std.sys.ProcSys.signal(std.os.SIGTERM, std.os.SIG_IGN)
     let _int = std.sys.ProcSys.signal(std.os.SIGINT, std.os.SIG_IGN)
@@ -103,31 +104,40 @@ priv fn terminate(pid: i32) needs { std.sys.ProcSys } {
     let _status = try wait(pid)
 }
 
-priv fn worker(client: std.os.Fd) -> (i32, i32) needs { Linux, std.sys.ProcSys } fails { Failure } {
+priv linear struct Worker {
+    pid: i32
+    handle: std.os.Fd
+}
+
+priv fn stop_workers(move workers: Vec<Worker>) needs { std.sys.ProcSys, std.os.Libc } {
+    for worker in move workers {
+        let Worker { pid, handle } = move worker
+        terminate(pid)
+        std.os.close_quiet(move handle)
+    }
+}
+
+priv fn worker(client: std.os.Fd) -> Worker needs { Linux, std.sys.ProcSys } fails { Failure } {
     let pid = spawn(Child {
         args: ["/proc/self/exe", "__connect", "${Linux.pid()}"],
         input: client.borrow().raw_fd(), output: -1,
     })?
     errdefer terminate(pid)
     let fd = Linux.pidfd_open(pid, 0) catch { _ => fail Failure { message: "cannot watch proxy worker" } }
-    (pid, fd)
+    Worker { pid, handle: std.os.from_raw(fd) }
 }
 
 priv fn serve(listener: std.os.Fd)
-        needs { Linux, std.sys.ProcSys, std.sys.Unix, std.sys.Net, Socket }
+        needs { Linux, std.os.Libc, std.sys.ProcSys, std.sys.Unix, std.sys.Net, Socket }
         fails { Failure, std.sys.IoError } {
     // Keep an exited worker's PID reserved until waitpid.
     if std.sys.ProcSys.signal(std.os.SIGCHLD, std.os.SIG_DFL) == std.u64.MAX {
         fail Failure { message: "cannot reset SIGCHLD" }
     }
     let fds: Vec<std.os.PollFd> = [readable(0), readable(listener.borrow().raw_fd())]
-    let pids: Vec<i32> = [0, 0]
-    defer {
-        for i in 2..fds.len() {
-            terminate(pids[i])
-            close_fd(fds[i].fd)
-        }
-    }
+    // The first two poll entries are reserved for the pipe and listener.
+    let workers = Vec.new_linear<Worker>()
+    defer stop_workers(move workers)
     loop {
         let _ = Socket.poll(mut fds, -1) catch {
             e => {
@@ -140,9 +150,10 @@ priv fn serve(listener: std.os.Fd)
         while i > 2 {
             i -= 1
             if fds[i].revents == 0 { continue }
-            let _status = try wait(pids[i])
-            close_fd(fds[i].fd)
-            let _pid = pids.swap_remove(i) catch { _ => fail Failure { message: "missing worker" } }
+            let worker = workers.swap_remove(i - 2) catch { _ => fail Failure { message: "missing worker" } }
+            let Worker { pid, handle } = move worker
+            let _status = try wait(pid)
+            std.os.close_quiet(move handle)
             let _fd = fds.swap_remove(i) catch { _ => fail Failure { message: "missing pidfd" } }
         }
         if fds[1].revents == 0 { continue }
@@ -153,10 +164,8 @@ priv fn serve(listener: std.os.Fd)
         }
         defer std.sys.Net.close_quiet(move client)
         if fds.len() == CONNECTIONS + 2 { continue }
-        if (try worker(client)) is .Ok(pair) {
-            let (pid, fd) = pair
-            pids.push(pid)
-            fds.push(readable(fd))
-        }
+        let child = worker(client) catch { Failure { .. } => continue }
+        fds.push(readable(child.handle.borrow().raw_fd()))
+        workers.push_linear(move child)
     }
 }

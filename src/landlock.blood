@@ -35,15 +35,15 @@ priv struct NetPort {
     port: u64
 }
 
-priv fn allow_path(fd: i32, path: std.ffi.CStr, access: u64) needs { Linux, std.os.Libc } fails { std.os.Errno } {
-    let parent = std.os.Libc.open_cstr(path, O_PATH | std.os.O_CLOEXEC, 0)?
-    defer close_fd(parent)
+priv fn allow_path(fd: std.os.Fd, path: std.ffi.CStr, access: u64) needs { Linux, std.os.Libc } fails { std.os.Errno } {
+    let parent = std.os.from_raw(std.os.Libc.open_cstr(path, O_PATH | std.os.O_CLOEXEC, 0)?)
+    defer std.os.close_quiet(move parent)
     let rule = PathBeneath {
         access_lo: (access & 0xffffffff).to_u32()
         access_hi: (access >> 32).to_u32()
-        parent_fd: parent
+        parent_fd: parent.borrow().raw_fd()
     }
-    let _ = Linux.add_path(SYS_LANDLOCK_ADD_RULE, fd, LANDLOCK_RULE_PATH_BENEATH, rule, 0)?
+    let _ = Linux.add_path(SYS_LANDLOCK_ADD_RULE, fd.borrow().raw_fd(), LANDLOCK_RULE_PATH_BENEATH, rule, 0)?
 }
 
 // Linux Landlock ABI 9 added pathname Unix socket resolution, ABI 10 UDP.
@@ -53,7 +53,11 @@ priv const WRITE: u64 = (1 << 1) | (1 << 14)
 // No device creation, device ioctl or external Unix socket resolution.
 priv const WORK: u64 = ((1 << 15) - 1) - (1 << 6) - (1 << 11)
 
-fn landlock(mode: str) needs { Linux, std.os.Libc } fails { Failure } {
+// The launcher passes the policy name across exec to /run/launch.
+@derive(Copy, std.Name, std.FromName)
+priv enum Policy { Offline, Proxy, Group }
+
+priv fn landlock(mode: Policy) needs { Linux, std.os.Libc } fails { Failure } {
     try {
         let abi = Linux.landlock_abi(SYS_LANDLOCK_CREATE_RULESET, 0, 0, LANDLOCK_CREATE_RULESET_VERSION)?
         if abi < 10 {
@@ -62,15 +66,14 @@ fn landlock(mode: str) needs { Linux, std.os.Libc } fails { Failure } {
         // Bubblewrap already isolated the network. Only groups get unrestricted
         // TCP/UDP on private loopback. Downloads may connect to the relay.
         let net: u64 = match mode {
-            "group" => 0
-            "offline" | "proxy" => 0b1111
-            _ => fail Failure { message: "invalid network policy" }
+            .Group => 0,
+            .Offline | .Proxy => 0b1111,
         }
         let scope = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
         let attr = Ruleset { fs: ALL_FS, net, scope }
         let size = std.mem.size_of<Ruleset>()
-        let fd = Linux.create_ruleset(SYS_LANDLOCK_CREATE_RULESET, attr, size, 0)?.to_i32()
-        defer close_fd(fd)
+        let fd = std.os.from_raw(Linux.create_ruleset(SYS_LANDLOCK_CREATE_RULESET, attr, size, 0)?.to_i32())
+        defer std.os.close_quiet(move fd)
         allow_path(fd, c"/", READ_EXEC)?
         for dir in [c"/workspace", c"/home/dev", c"/tmp", c"/cache", c"/dev/shm"] {
             allow_path(fd, dir, WORK)?
@@ -78,20 +81,14 @@ fn landlock(mode: str) needs { Linux, std.os.Libc } fails { Failure } {
         for dev in [c"/dev/null", c"/dev/zero", c"/dev/full", c"/dev/tty"] {
             allow_path(fd, dev, WRITE)?
         }
-        if mode == "proxy" {
+        if mode is .Proxy {
             let rule = NetPort { allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP, port: 3128 }
-            let _ = Linux.add_port(SYS_LANDLOCK_ADD_RULE, fd, LANDLOCK_RULE_NET_PORT, rule, 0)?
+            let _ = Linux.add_port(SYS_LANDLOCK_ADD_RULE, fd.borrow().raw_fd(), LANDLOCK_RULE_NET_PORT, rule, 0)?
         }
         let _ = Linux.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)?
-        let _ = Linux.restrict_self(SYS_LANDLOCK_RESTRICT_SELF, fd, 0)?
+        let _ = Linux.restrict_self(SYS_LANDLOCK_RESTRICT_SELF, fd.borrow().raw_fd(), 0)?
     } catch {
         std.os.Errno { code } => fail Failure { message: "Landlock: errno $code" }
         _ => ?
     }
-}
-
-test "Linux Landlock rule layouts" {
-    assert std.mem.size_of<Ruleset>() == 24
-    assert std.mem.size_of<PathBeneath>() == 12
-    assert std.mem.size_of<NetPort>() == 16
 }

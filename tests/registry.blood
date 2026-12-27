@@ -76,7 +76,7 @@ priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>)
     }
 }
 
-fn registry(args: Vec<str>)
+priv fn registry(args: Vec<str>)
         needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Env, std.tasks.Tasks }
         fails { Failure, std.sys.IoError } {
     let cargo = args[0] == "cargo"

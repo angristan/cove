@@ -83,8 +83,7 @@ priv fn isolation(s: Suite)
         ["--browser-group", "test", "--network"],
         ["--group", "test", "--browser-group", "test"],
     ]
-    for flags in invalid {
-        let args = flags.clone()
+    for args in move invalid {
         args.append_move(["--", "true"])
         let _ = expect(s, args, Options { code: 125 })?
     }

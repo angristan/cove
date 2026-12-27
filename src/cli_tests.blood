@@ -1,0 +1,34 @@
+namespace cove
+
+test "pass through command words after the separator" {
+    let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
+    assert opts.network is .Proxy
+    assert opts.packages == ["nodejs", "pnpm"]
+    assert opts.command == ["printf", "", "--group", "a b"]
+}
+
+test "reject ambiguous policy and path components" {
+    assert (try parse(["--group", "a", "--group", "b", "--", "true"])).is_err()
+    assert (try parse(["--packages", "a,../b", "--", "true"])).is_err()
+    assert (try parse(["--packages", "a,", "--", "true"])).is_err()
+    assert (try parse(["--"])).is_err()
+}
+
+test "group kind and cache writes are independent" {
+    let normal = parse(["--group", "app", "--", "true"])?
+    assert normal.network is .Group { name, kind: .Loopback } && name == "app"
+    assert !normal.cache_write
+    let browser = parse(["--cache-write", "--browser-group", "app", "--", "true"])?
+    assert browser.network is .Group { name, kind: .Browser } && name == "app"
+    assert browser.cache_write
+    assert parse(["--", "true"])?.network is .Offline
+}
+
+test "network flags preserve repeat and conflict behavior in either order" {
+    assert parse(["--network", "--network", "--", "true"])?.network is .Proxy
+    for flag in ["--group", "--browser-group"] {
+        assert (try parse(["--network", flag.clone(), "app", "--", "true"])).is_err()
+        assert (try parse([flag.clone(), "app", "--network", "--", "true"])).is_err()
+        assert (try parse([flag.clone(), "app", "--browser-group", "other", "--", "true"])).is_err()
+    }
+}

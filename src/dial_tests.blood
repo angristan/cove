@@ -1,0 +1,65 @@
+namespace cove
+
+priv layer TestDial(deny: bool, interrupt: bool): Dial {
+    fn device(fd: i32, level: i32, option: i32, name: std.ffi.CStr, length: u32) fails { std.os.Errno } {
+        assert fd >= 0 && level == std.os.SOL_SOCKET && option == 25
+        assert (name.to_str() ?? "") == "en0" && length == 4
+        if deny { fail std.os.Errno { code: std.os.EPERM } }
+    }
+    fn timeout(fd: i32, level: i32, option: i32, value: std.os.SockValue, length: u32) fails { std.os.Errno } {
+        assert !deny && fd >= 0 && level == std.os.SOL_SOCKET && option == 21
+        assert length == 16 && value.load_u64_le(0) == 10 && value.load_u64_le(8) == 0
+    }
+    fn connect(fd: i32, addr: std.os.SockAddrIn, length: u32) fails { std.os.Errno } {
+        assert !deny && fd >= 0 && length == 16
+        // Linux stores sa_family_t across the first two bytes.
+        assert addr.len.to_i32() == std.os.AF_INET && addr.family == 0
+        assert addr.addr.swap_bytes() == 0x01020304 && addr.port.swap_bytes() == 443
+        if interrupt { fail std.os.Errno { code: std.os.EINTR } }
+    }
+}
+
+test "dial stops on failed binding or interrupted connect" {
+    let ip = std.sys.Ipv4Addr.parse("1.2.3.4")?
+    provide { std.sys.Net.Live } {
+        provide { TestDial(true, false) } {
+            assert (try { std.sys.Net.close_quiet(dial(ip, "en0")?) }).is_err()
+        }
+        provide { TestDial(false, true) } {
+            assert (try { std.sys.Net.close_quiet(dial(ip, "en0")?) }).is_err()
+        }
+        provide { TestDial(false, false) } { std.sys.Net.close_quiet(dial(ip, "en0")?) }
+    }
+}
+
+priv layer TestResolver: Resolver {
+    fn addresses(name: str) -> Vec<u32> fails { Denied } {
+        assert name.len() == 254 && name.ends_with(".")
+        [0x01020304]
+    }
+}
+
+test "maximum length names use absolute lookups" {
+    provide { TestResolver } {
+        let label = std.text.repeat("a", 63)
+        let host = "$label.$label.$label.${std.text.repeat("a", 61)}"
+        assert resolve_v4(host)?.text() == "1.2.3.4"
+    }
+}
+
+test "libc address list preserves IPv4 byte order" {
+    provide { AddressInfo, std.Unsafe } {
+        provide { SystemResolver(1) } {
+            let answers = Resolver.addresses("1.2.3.4")?
+            assert choose_v4(answers)?.text() == "1.2.3.4"
+        }
+    }
+}
+
+test "reject an address list that would be truncated" {
+    provide { AddressInfo, std.Unsafe } {
+        provide { SystemResolver(0) } {
+            assert (try Resolver.addresses("1.2.3.4")).is_err()
+        }
+    }
+}

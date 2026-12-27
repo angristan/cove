@@ -46,11 +46,11 @@ priv fn state_dir(work: str) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.
 }
 
 priv fn workspace(mut cmd: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    add(mut cmd, ["--bind", ".", "/workspace", "--chdir", "/workspace"])
+    cmd.append_move(["--bind", ".", "/workspace", "--chdir", "/workspace"])
     if std.sys.Fs.exists(".git")? {
         match std.sys.Fs.stat(".git")?.kind {
-            .File => add(mut cmd, ["--ro-bind", "/dev/null", "/workspace/.git"]),
-            .Dir => add(mut cmd, ["--tmpfs", "/workspace/.git", "--remount-ro", "/workspace/.git"]),
+            .File => cmd.append_move(["--ro-bind", "/dev/null", "/workspace/.git"]),
+            .Dir => cmd.append_move(["--tmpfs", "/workspace/.git", "--remount-ro", "/workspace/.git"]),
             _ => fail Failure { message: "unexpected .git file type" },
         }
     }
@@ -72,9 +72,10 @@ priv fn environment(mut cmd: Vec<str>) {
     setting(mut cmd, "GOMODCACHE", "/cache/go")
 }
 
-priv fn run(opt: Options, exe: str) -> u8
+priv fn run(move opt: Options, move exe: str) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
         fails { Failure, std.sys.IoError } {
+    let Options { packages, network, cache_write, command } = move opt
     let work = std.sys.Fs.resolve(".")?
     let state = state_dir(work)?
     let cmd: Vec<str> = [
@@ -85,38 +86,52 @@ priv fn run(opt: Options, exe: str) -> u8
         "--dir", "/home/dev", "--symlink", config("BASH_BIN"), "/bin/bash",
         "--symlink", "bash", "/bin/sh", "--symlink", config("ENV_BIN"), "/usr/bin/env",
         "--symlink", config("LOADER"), "/lib64/ld-linux-x86-64.so.2",
-        "--ro-bind", config("ETC"), "/etc", "--ro-bind", exe.clone(), "/run/launch",
+        "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
-    mount_tools(mut cmd, state, opt.packages, opt.network)?
+    mount_tools(mut cmd, state, packages, network is .Proxy)?
     // Only the registry survives. Cargo's config, credentials and bin stay in tmpfs.
-    if opt.packages.contains("cargo") {
-        add(mut cmd, ["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
+    if packages.contains("cargo") {
+        cmd.append_move(["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
     }
     workspace(mut cmd)?
     environment(mut cmd)
     let cache = "$state/cache"
     private_dir(cache)?
-    // LOCK_NB with LOCK_EX for writers and LOCK_SH for overlay readers.
-    let fd = lock_file("$state/cache.lock", if opt.write { 6 } else { 5 })?
-    defer close_fd(fd)
-    if opt.write {
-        add(mut cmd, ["--bind", cache, "/cache"])
+    let write = cache_write || network is .Proxy
+    let mode: std.os.FlockMode = if write { .ExclusiveNonBlocking } else { .SharedNonBlocking }
+    let lock = lock_file("$state/cache.lock", mode)?
+    defer std.os.close_quiet(move lock)
+    if write {
+        cmd.append_move(["--bind", cache, "/cache"])
     } else {
-        add(mut cmd, ["--overlay-src", cache, "--tmp-overlay", "/cache"])
+        cmd.append_move(["--overlay-src", cache, "--tmp-overlay", "/cache"])
     }
-    let mode = if opt.network { "proxy" } else if opt.group.is_empty() { "offline" } else { "group" }
-    if mode == "group" {
-        let meta = std.sys.Fs.stat(".")?
-        let kind = if opt.browser { "browser-group" } else { "group" }
-        let dir = "$state/$kind-${meta.dev}-${meta.inode}-${opt.group}"
-        private_dir(dir)?
-        join(dir, opt.browser)?
-        cmd.push("--share-net")
+    // Keep the membership lock or proxy alive until Bubblewrap exits.
+    match move network {
+        .Offline => sandbox(move cmd, lock, .Offline, move command)?,
+        .Proxy => {
+            let proxy = start_proxy(mut cmd, state)?
+            defer stop_proxy(move proxy)
+            sandbox(move cmd, lock, .Proxy, move command)?
+        },
+        .Group { name, kind } => {
+            let meta = std.sys.Fs.stat(".")?
+            let prefix = match kind { .Loopback => "group", .Browser => "browser-group" }
+            let dir = "$state/$prefix-${meta.dev}-${meta.inode}-$name"
+            private_dir(dir)?
+            let member = join(dir, kind)?
+            defer std.sys.Fs.close_quiet(move member)
+            cmd.push("--share-net")
+            sandbox(move cmd, lock, .Group, move command)?
+        },
     }
-    let proxy: Option<Proxy> = if opt.network { .Some(start_proxy(mut cmd, state)?) } else { .None }
-    defer { if proxy is .Some(p) { stop_proxy(p) } }
-    add(mut cmd, ["--sync-fd", "$fd", "--remount-ro", "/", "--", "/run/launch", "inside", mode])
-    add(mut cmd, opt.command)
+}
+
+priv fn sandbox(move cmd: Vec<str>, lock: std.os.Fd, policy: Policy, move command: Vec<str>) -> u8
+        needs { Linux, std.sys.ProcSys } fails { Failure } {
+    let fd = lock.borrow().raw_fd()
+    cmd.append_move(["--sync-fd", "$fd", "--remount-ro", "/", "--", "/run/launch", "inside", policy.name()])
+    cmd.append_move(move command)
     let pid = spawn(Child { args: cmd, sync_fd: fd, supervised: true })?
     wait(pid)?
 }
@@ -148,8 +163,11 @@ priv fn launch() -> u8
     }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
     if args[0] == "inside" && exe == "/run/launch" && args.len() >= 3 {
-        if args[1] == "proxy" { relay()? }
-        landlock(args[1])?
+        let .Some(policy) = Policy.from_name(args[1]) else {
+            fail Failure { message: "invalid network policy" }
+        }
+        if policy is .Proxy { relay()? }
+        landlock(policy)?
         // Initialize the target in the selected cache view, after confinement.
         if std.sys.Fs.exists("/home/dev/.cargo/registry")? {
             std.sys.Fs.make_dir_all("/cache/cargo-registry")?
@@ -167,7 +185,7 @@ priv fn launch() -> u8
                 // Match execvp for executable text files without a shebang.
                 if e.code != ENOEXEC { fail Failure { message: "cannot execute $program (errno ${e.code})" } }
                 let script: Vec<str> = ["/bin/sh", "--", program.clone()]
-                add(mut script, args.slice(3, args.len()))
+                script.append_move(args.slice(3, args.len()))
                 std.sys.exec_replace("/bin/sh", script, env) catch {
                     err => fail Failure { message: "cannot start /bin/sh (errno ${err.code})" }
                 }
@@ -175,7 +193,7 @@ priv fn launch() -> u8
         }
         return 125
     }
-    run(parse(args)?, exe)?
+    run(parse(args)?, move exe)?
 }
 
 pub fn main() -> u8 {
@@ -188,10 +206,4 @@ pub fn main() -> u8 {
             }
         }
     }
-}
-
-test "directory boundaries include the root and exclude prefix matches" {
-    assert within("/work/a", "/work")
-    assert within("/work", "/")
-    assert !within("/worktree", "/work")
 }

@@ -40,14 +40,14 @@ priv fn tool_paths(state: str, name: str) -> Vec<str>
     // in case another launcher provisioned this tool while we waited.
     if cached_tools(dir)? is .Some(paths) { return paths }
     std.sys.Fs.make_dir_all(dir)?
-    let lock = lock_file("$dir/lock", 2)?
-    defer close_fd(lock)
+    let lock = lock_file("$dir/lock", .Exclusive)?
+    defer std.os.close_quiet(move lock)
     if cached_tools(dir)? is .Some(paths) { return paths }
 
     // Serialize cold Nix requests across packages in this state. Keep the
     // package lock for compatibility with launchers using the old policy.
-    let slot = lock_file("$state/provision.lock", 2)?
-    defer close_fd(slot)
+    let slot = lock_file("$state/provision.lock", .Exclusive)?
+    defer std.os.close_quiet(move slot)
     let nix = config("NIX_BIN")
     let built = output([
         "$nix/nix", "--extra-experimental-features", "nix-command",
@@ -67,7 +67,7 @@ priv fn tool_paths(state: str, name: str) -> Vec<str>
     manifest.lines()
 }
 
-fn mount_tools(mut cmd: Vec<str>, state: str, names: Vec<str>, proxy: bool)
+priv fn mount_tools(mut cmd: Vec<str>, state: str, names: Vec<str>, proxy: bool)
     needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Env } fails { Failure } {
     let bins: Vec<str> = []
     let paths = try {
@@ -92,11 +92,11 @@ fn mount_tools(mut cmd: Vec<str>, state: str, names: Vec<str>, proxy: bool)
     }
     paths.sort()
     paths.dedup()
-    for path in paths {
+    for path in move paths {
         if (std.path.parent(path) ?? "") != "/nix/store" || std.path.file_name_view(path).is_none() {
             fail Failure { message: "invalid Nix manifest" }
         }
-        add(mut cmd, ["--ro-bind", path.clone(), path.clone()])
+        cmd.append_move(["--ro-bind", path.clone(), move path])
     }
     bins.push(config("BINS"))
     setting(mut cmd, "PATH", std.text.join(bins, ":"))

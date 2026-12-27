@@ -3,7 +3,7 @@ Package {
     entry: "cove.main"
     ffi: Ffi {
         symbols: [
-            "getuid", "getgid", "getpid", "getppid", "close", "read", "umask",
+            "getuid", "getgid", "getpid", "getppid", "umask",
             "close_range", "prctl", "pidfd_open", "setns", "unshare", "fcntl",
             "ioctl", "socket", "capset", "syscall", "poll", "send",
             "recv", "getaddrinfo", "freeaddrinfo", "setsockopt",

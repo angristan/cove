@@ -17,7 +17,7 @@ The [build](../default.nix) pins the Blood toolchain, generates the
 [configuration](../src/config.blood) with store paths, runs the native Blood
 tests, type checks and lints the package, then builds a release binary.
 The Blood tests cover the [proxy policy](../src/egress.blood) with local
-DNS and route fixtures. A [socket test](../src/dial.blood) checks that Cove
+DNS and route fixtures. A [socket test](../src/dial_tests.blood) checks that Cove
 never connects if interface binding fails. The launcher calls libc and the
 Linux kernel through Blood’s foreign function interface. The compiler stays
 out of the sandbox.
