@@ -1,13 +1,18 @@
 namespace smoke
 
-priv fn node_root(state: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn backdate(path: str, days: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let time = std.time.Timestamp { ns: std.sys.Clock.wall().ns - days * 86400000000000 }
+    std.sys.Fs.set_times_nofollow(path, .Omit, .At { value: time })?
+}
+
+priv fn node_dir(state: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     let tools = "$state/tools"
     let pins = std.sys.Fs.list(tools)?
     check(pins.len() == 1, "expected one nixpkgs revision")?
     let pin = "$tools/${pins[0].name}"
     let recipes = std.sys.Fs.list(pin)?
     check(recipes.len() == 1, "expected one package recipe")?
-    "$pin/${recipes[0].name}/nodejs/root"
+    "$pin/${recipes[0].name}/nodejs"
 }
 
 priv fn node_version(s: Suite, args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
@@ -32,7 +37,8 @@ priv fn provisioning(s: Suite)
         let third = three?
         check(first.starts_with("v") && first == second && first == third, "inconsistent Node versions")?
     }
-    let root = node_root(s.state)?
+    let dir = node_dir(s.state)?
+    let root = "$dir/root"
     {
         let lock = std.sys.Fs.open("${s.state}/provision.lock", .ReadWrite)?
         defer std.sys.Fs.close_quiet(move lock)
@@ -67,6 +73,9 @@ priv fn provisioning(s: Suite)
             std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
         }
         check(queued, "cold launch did not queue on the provisioning lock")?
+        backdate("$dir/paths", 31)?
+        let _ = expect(s, ["gc", "--older-than", "30d"], Options { short: true })?
+        check(std.sys.Fs.exists("$dir/paths")?, "GC raced queued provisioning")?
         stop(mut cold, std.sys.SIGKILL)?
         check(!std.sys.Fs.exists(root)?, "queued launch recreated a GC root")?
     }
@@ -74,4 +83,84 @@ priv fn provisioning(s: Suite)
     let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
     check(restored.kind is .Dir, "missing restored GC root")?
     std.sys.Stdio.write_out("ok: cold provisioning queue, warm launch and GC root recovery\n")?
+}
+
+priv fn maintenance(s: Suite)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let cache = "${s.state}/cache"
+    let dir = node_dir(s.state)?
+    let paths = "$dir/paths"
+    let root = "$dir/root"
+    let target = std.sys.Fs.read_link(root)?
+    let manifest = text(paths)?
+    let cli = Options { short: true }
+    let clean: Vec<str> = ["cache", "clean"]
+    let gc: Vec<str> = ["gc", "--older-than", "30d"]
+    let version: Vec<str> = ["--packages", "nodejs", "--", "node", "-v"]
+
+    std.sys.write_text("${s.work}/keep", "workspace")?
+    std.sys.Fs.symlink(s.work, "$cache/link")?
+    std.sys.write_text("$cache/.hidden", "saved")?
+    let du = expect(s, [cache.clone()], Options { short: true, shell: r#"exec du -sh "$2""# })?
+    check(expect(s, ["cache", "info"], cli)? == du, "cache info differs from du -sh $cache")?
+
+    // Refresh a two-day-old manifest, then reuse it without another write.
+    backdate(paths, 2)?
+    let old = std.sys.Fs.stat(paths)?.modified
+    let before = run(s, version)?
+    let fresh = std.sys.Fs.stat(paths)?.modified
+    check(fresh > old, "warm launch did not refresh paths")?
+    let _ = run(s, version)?
+    check(std.sys.Fs.stat(paths)?.modified == fresh, "warm launch touched recent paths")?
+    let _ = expect(s, gc, cli)?
+    check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target, "GC removed fresh tools")?
+    std.sys.Fs.symlink(target, "$root-bin")?
+    for disposable in [false, true] {
+        let args: Vec<str> = ["--packages", "nodejs"]
+        if disposable { args.push("--no-cache") }
+        args.append_move(["--", "bash", "-ec", "echo ready; read -r"])
+        let job = start(s, args)?
+        defer std.sys.IoChild.abort(move job)
+        check(ready(mut job, 5)? == "ready\n", "tool user did not start")?
+        if !disposable {
+            let _ = expect(s, clean, Options { short: true, code: 125, error: "sandbox cache busy" })?
+            check(text("$cache/.hidden")? == "saved", "busy clean changed cache contents")?
+        }
+        // Backdate only paths, after the launch has recorded its use.
+        backdate(paths, 31)?
+        let _ = expect(s, gc, cli)?
+        check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target &&
+            std.sys.Fs.read_link("$root-bin")? == target, "GC removed active tools (--no-cache=$disposable)")?
+        job.write_all(b"done\n")?
+        let _ = finish(mut job, args, Options {})?
+    }
+
+    let _ = expect(s, clean, Options { short: true, shell: r#"
+        dir="$SANDBOX_STATE/cache/readonly"
+        mkdir -p "$dir/sub"
+        ln keep "$dir/sub/hardlink"
+        chmod 400 keep
+        trap 'if [[ -d $dir ]]; then chmod -R u+rwX "$dir"; fi' EXIT
+        chmod 555 "$dir/sub"
+        chmod 000 "$dir"
+        "$@"
+        test ! -w keep
+    "# })?
+    check(std.sys.Fs.list(cache)?.is_empty(), "cache clean left entries")?
+    check(text("${s.work}/keep")? == "workspace", "cache clean followed a workspace link")?
+    check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target &&
+        std.sys.Fs.read_link("$root-bin")? == target, "cache clean removed tools")?
+    let _ = expect(s, gc, cli)?
+    for path in [root.clone(), "$root-bin", paths.clone()] {
+        check(!std.sys.Fs.exists(path)?, "GC left stale $path")?
+    }
+    std.sys.Fs.symlink(target, "$root-bin")?
+    let _ = expect(s, gc, cli)?
+    check(std.sys.Fs.exists("$root-bin")?, "GC removed a recent unpublished root")?
+    backdate("$root-bin", 31)?
+    let _ = expect(s, gc, cli)?
+    check(!std.sys.Fs.exists("$root-bin")?, "GC left a stale unpublished root")?
+    check(run(s, version)? == before && std.sys.Fs.read_link(root)? == target && text(paths)? == manifest,
+        "Node was not reprovisioned after GC")?
+    std.sys.Stdio.write_out("ok: cache info, exclusive cleanup, active and stale tools, reprovisioning\n")?
 }

@@ -157,14 +157,50 @@ If a destination already contains files, Cove stops and reports both paths.
 Move the destination aside and retry. Keep the copy until you’ve checked
 the restored cache.
 
-`tools/` holds manifests and Nix garbage collection roots. When no launchers
-use the state directory, you can remove obsolete pin directories under
-`tools/` to release their roots. Nix can then collect unused store paths.
+### Release unused Nix tools
+
+```sh
+cove gc --older-than 30d
+```
+
+Choose a positive whole number of days. This example releases tools whose
+last recorded request was more than 30 days ago. It checks all nixpkgs
+revisions in the selected state directory, including old pins. It skips
+tools in use or waiting for provisioning, even with `--no-cache`.
+
+Cove records a request by updating the modification time of the tool’s
+`paths` manifest at most once every 24 hours. The recorded time can lag
+the latest request by up to a day. A long-running server keeps its tools
+until it exits. Stop jobs launched by older versions before the first GC:
+they don’t hold these locks, and their timestamps reflect provisioning.
+
+GC removes the selected manifests and Nix root links. It leaves `/cache`
+alone. Nix can reclaim store paths once nothing else references them.
+The next request provisions the tool again, which may require a download.
+Cove runs no background collection. To automate this, schedule the command
+as the same user with the same state directory before your usual Nix GC.
 
 ### Clear a shared cache
 
-Stop other commands using the cache, including servers. Tools can remove
-their own directories under `/cache`. Take an exclusive lock while cleaning:
+```sh
+cove cache info
+```
+
+Check the reported path before cleaning. The size is disk usage (`du -shx`).
+Concurrent writes can change it, and shared files or snapshots can reduce
+the space you get back.
+
+```sh
+cove cache clean
+```
+
+This deletes **everything under `/cache`** for every project sharing this
+state directory, including logs and offline downloads. Workspaces and Nix
+tools stay intact. Stop cached commands first, including servers. If another
+command holds the cache lock, cleanup fails with `sandbox cache busy`.
+Commands running with `--no-cache` can keep going.
+
+For selective cleanup, use a tool’s own command with exclusive access:
 
 ```sh
 cove --cache-write --packages go -- go clean -modcache
@@ -219,7 +255,7 @@ independent networks, even with the same name.
 | --- | --- |
 | `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Cove won’t silently reduce isolation. |
 | Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces. Run as a regular user. |
-| `sandbox cache busy` | Migration or `--cache-write` needs exclusive access. Stop other commands using the cache, retry later or use `--no-cache` for a temporary cache. |
+| `sandbox cache busy` | Migration, `cache clean` or `--cache-write` needs exclusive access. Stop other cached commands, retry later or use `--no-cache` for a temporary cache. |
 | `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |
 | `could not provision pinned Nix package` | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |
 | A client cannot reach a server | Match the directory, state, group flag and name. The host browser cannot reach a private group directly. |

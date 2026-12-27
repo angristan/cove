@@ -26,6 +26,7 @@ priv fn suite(args: Vec<str>)
     workspace(s.work)?
     workspace(s.other)?
     provisioning(s)?
+    maintenance(s)?
     boundaries(s)?
     isolation(s)?
     groups(s)?

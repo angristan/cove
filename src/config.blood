@@ -10,6 +10,8 @@ priv fn config(key: str) -> str {
     if key == "LOADER" { return "@LOADER@" }
     if key == "INTERPRETER" { return "@INTERPRETER@" }
     if key == "ENV_BIN" { return "@ENV_BIN@" }
+    if key == "COREUTILS" { return "@COREUTILS@" }
+    if key == "FIND" { return "@FIND@" }
     if key == "CERT" { return "@CERT@" }
     if key == "IP" { return "@IP@" }
     if key == "BWRAP" { return "@BWRAP@" }

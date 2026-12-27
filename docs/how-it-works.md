@@ -22,9 +22,17 @@ A build can still use multiple cores.
 
 On a hit, Cove checks the root and reads the manifest. It can start the sandbox
 without invoking Nix, even while another package is being built. Multiple
-projects use the same store files.
+projects use the same store files. Each launcher holds a shared lock on
+every requested tool from lookup through command exit. This lock is
+independent of `/cache`.
 
-[Package selection](../nix/package.nix) · [Provisioning and mounts](../src/packages.blood)
+[`cove gc`](recipes.md#release-unused-nix-tools) tries each tool’s lock
+exclusively and skips busy tools. It checks the manifest timestamp under
+the lock. If provisioning stopped after Nix created the root but before
+Cove wrote a manifest, GC uses the link’s own timestamp. The lock file
+stays in place so waiting launchers keep using the same inode.
+
+[Package selection](../nix/package.nix) · [Provisioning and mounts](../src/packages.blood) · [Garbage collection](../src/gc.blood)
 
 ## 2. Assemble a filesystem for one command
 

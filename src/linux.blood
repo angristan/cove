@@ -1,5 +1,20 @@
 namespace cove
 
+// -xdev alone cannot detect a bind mount on the same filesystem.
+priv fn check_mounts(dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch {
+        std.Malformed {} => fail Failure { message: "cannot read mount points" }
+        _ => ?
+    }
+    let escaped = dir.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+    for line in mounts.lines() {
+        let fields = line.split(" ")
+        if fields.len() < 5 || within(fields[4], escaped) {
+            fail Failure { message: "refusing to cross a mount in $dir" }
+        }
+    }
+}
+
 // Linux/glibc constants shared by x86-64 and ARM64.
 priv const F_GETFD: i32 = 1
 priv const CLOSE_RANGE_CLOEXEC: i32 = 4

@@ -1,5 +1,25 @@
 namespace cove
 
+test "maintenance requires an explicit action and a positive age in days" {
+    assert maintenance(["cache", "info"])? is .Info
+    assert maintenance(["cache", "clean"])? is .Clean
+    assert maintenance(["gc", "--older-than", "30d"])? is .Gc { age_ns } && age_ns == 30 * DAY_NS
+    for value in ["", "d", "0d", "30", "1w", "-1d", "+1d", "1.5d", "1 d", "999999999999999999999999d"] {
+        assert (try maintenance(["gc", "--older-than", value.clone()])).is_err()
+    }
+    let invalid: Vec<Vec<str>> = [["cache"], ["cache", "clean", "all"], ["gc"], ["gc", "--older-than"], ["gc", "--", "30d"]]
+    for args in invalid {
+        assert (try maintenance(args)).is_err()
+    }
+}
+
+test "only collect tools strictly older than the cutoff" {
+    assert !older_than(0, DAY_NS, DAY_NS)
+    assert older_than(0, DAY_NS + 1, DAY_NS)
+    assert !older_than(DAY_NS, 0, DAY_NS)
+    assert !older_than(std.i64.MIN, std.i64.MIN, DAY_NS)
+}
+
 test "pass through command words after the separator" {
     let opts = parse(["--packages", "nodejs,pnpm", "--network", "--", "printf", "", "--group", "a b"])?
     assert opts.network is .Proxy

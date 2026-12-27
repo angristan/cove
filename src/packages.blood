@@ -1,6 +1,22 @@
 namespace cove
 
-priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs }
+priv fn root_name(name: str) -> bool {
+    name == "root" || name.starts_with("root-")
+}
+
+priv fn record_use(path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns
+    if !older_than(std.sys.Fs.stat(path)?.modified.ns, now, DAY_NS) { return }
+    // Serialize only the daily update when several launches see an old stamp.
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .Exclusive)?
+    if older_than(std.sys.Fs.stat_fd(file)?.modified.ns, now, DAY_NS) {
+        std.sys.Fs.set_times_fd(file, .Omit, .Now)?
+    }
+}
+
+priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text("$dir/paths") catch {
         std.sys.IoError { kind: .NotFound, .. } => return .None
@@ -12,18 +28,23 @@ priv fn cached_tools(dir: str) -> Option<Vec<str>> needs { std.sys.Fs }
     // Nix names non-default output links root-bin, root-dev, etc.
     // Fs.exists uses lstat, so follow the link explicitly to reject dangling roots.
     for entry in std.sys.Fs.list(dir)? {
-        if !entry.name.starts_with("root") { continue }
+        if !root_name(entry.name) { continue }
         let link = "$dir/${entry.name}"
         let target = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => continue }
         if target != paths[0] { continue }
         if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(link))).is_ok() {
+            record_use("$dir/paths")?
             return .Some(move paths)
         }
     }
     .None
 }
 
-priv fn tool_paths(state: str, name: str) -> Vec<str>
+priv fn release_tools(move locks: Vec<std.os.Fd>) needs { std.os.Libc } {
+    for lock in move locks { std.os.close_quiet(move lock) }
+}
+
+priv fn tool_paths(mut locks: Vec<std.os.Fd>, state: str, name: str) -> Vec<str>
     needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Env }
     fails { Failure, std.sys.IoError, std.Malformed } {
     let nixpkgs = config("NIXPKGS")
@@ -36,18 +57,16 @@ priv fn tool_paths(state: str, name: str) -> Vec<str>
     }
     let dir = "$state/tools/$pin/$recipe/$name"
 
-    // Only the host writes these manifests. Recheck under the per-package lock
-    // in case another launcher provisioned this tool while we waited.
-    if cached_tools(dir)? is .Some(paths) { return paths }
+    // Keep GC out from the first lookup until the sandbox exits, even
+    // when the launcher is waiting for Nix or using a disposable cache.
     std.sys.Fs.make_dir_all(dir)?
-    let lock = lock_file("$dir/lock", .Exclusive)?
-    defer std.os.close_quiet(move lock)
+    locks.push_linear(lock_file("$dir/lock", .Shared)?)
     if cached_tools(dir)? is .Some(paths) { return paths }
 
-    // Serialize cold Nix requests across packages in this state. Keep the
-    // package lock for compatibility with launchers using the old policy.
+    // Another cold launch may have finished while we waited for Nix.
     let slot = lock_file("$state/provision.lock", .Exclusive)?
     defer std.os.close_quiet(move slot)
+    if cached_tools(dir)? is .Some(paths) { return paths }
     let nix = config("NIX_BIN")
     let built = output([
         "$nix/nix", "--extra-experimental-features", "nix-command",
@@ -67,14 +86,14 @@ priv fn tool_paths(state: str, name: str) -> Vec<str>
     manifest.lines()
 }
 
-priv fn mount_tools(mut cmd: Vec<str>, state: str, names: Vec<str>, proxy: bool)
+priv fn mount_tools(mut cmd: Vec<str>, mut locks: Vec<std.os.Fd>, state: str, names: Vec<str>, proxy: bool)
     needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Env } fails { Failure } {
     let bins: Vec<str> = []
     let paths = try {
         let all = std.sys.Fs.read_text(config("BASE"))?.lines()
         if proxy { all.append_move(std.sys.Fs.read_text(config("RELAY"))?.lines()) }
         for name in names {
-            let tools = tool_paths(state, name)?
+            let tools = tool_paths(mut locks, state, name)?
             if tools.is_empty() { fail Failure { message: "empty Nix manifest" } }
             if name == "playwright-browsers" {
                 setting(mut cmd, "PLAYWRIGHT_BROWSERS_PATH", tools[0])

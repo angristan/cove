@@ -36,20 +36,26 @@ priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
     "$home/.local/state/cove"
 }
 
-priv fn state_dir(work: str) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+priv fn state_dir(work: Option<str>) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
     let .Some(dir) = std.sys.Env.var("HOME") else { fail Failure { message: "missing HOME" } }
     let home = std.sys.Fs.resolve(dir)?
     let state = state_path(home)?
-    if Linux.uid() == 0 || !state.starts_with("/") || within(home, work) {
+    if Linux.uid() == 0 || !state.starts_with("/") {
         fail Failure { message: "use a dedicated project directory and separate absolute state path as a regular user" }
     }
-    // Reject a path through a workspace symlink even if it resolves outside.
-    let lexical = std.path.normalize(state)
-    if within(state, work) || within(lexical, work) || within(work, lexical) {
-        fail Failure { message: "workspace overlaps sandbox state" }
+    if work is .Some(project) {
+        // Reject a path through a workspace symlink even if it resolves outside.
+        let lexical = std.path.normalize(state)
+        if within(home, project) { fail Failure { message: "use a dedicated project directory" } }
+        if within(state, project) || within(lexical, project) || within(project, lexical) {
+            fail Failure { message: "workspace overlaps sandbox state" }
+        }
     }
     let resolved = std.sys.Fs.resolve(state)?
-    if within(resolved, work) || within(work, resolved) { fail Failure { message: "workspace overlaps sandbox state" } }
+    if work is .Some(project) && (within(resolved, project) || within(project, resolved)) {
+        fail Failure { message: "workspace overlaps sandbox state" }
+    }
+    if work.is_none() && !std.sys.Fs.exists(state)? { return resolved }
     private_dir(state)?
     if std.sys.Fs.resolve(state)? != resolved { fail Failure { message: "sandbox state changed during setup" } }
     resolved
@@ -87,7 +93,7 @@ priv fn run(move opt: Options, move exe: str) -> u8
         fails { Failure, std.sys.IoError } {
     let Options { packages, network, cache, command } = move opt
     let work = std.sys.Fs.resolve(".")?
-    let state = state_dir(work)?
+    let state = state_dir(.Some(move work))?
     let cmd: Vec<str> = [
         config("BWRAP"), "--unshare-all", "--unshare-user", "--disable-userns",
         "--uid", "1000", "--gid", "1000", "--hostname", "sandbox",
@@ -98,7 +104,9 @@ priv fn run(move opt: Options, move exe: str) -> u8
         "--symlink", config("LOADER"), config("INTERPRETER"),
         "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
-    mount_tools(mut cmd, state, packages, network is .Proxy)?
+    let locks = Vec.new_linear<std.os.Fd>()
+    defer release_tools(move locks)
+    mount_tools(mut cmd, mut locks, state, packages, network is .Proxy)?
     // Keep Cargo's config, credentials and bin in the disposable home.
     let cargo = packages.contains("cargo")
     if cargo {
@@ -171,6 +179,16 @@ priv fn launch() -> u8
     }
     if args[0] == "--help" || args[0] == "-h" {
         std.sys.Stdio.write_out("${usage()}\n")?
+        return 0
+    }
+    if args[0] == "cache" || args[0] == "gc" {
+        let action = maintenance(args)?
+        let state = state_dir(.None)?
+        match action {
+            .Gc { age_ns } => collect_tools(state, age_ns)?,
+            .Info => manage_cache(state, false)?,
+            .Clean => manage_cache(state, true)?,
+        }
         return 0
     }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?

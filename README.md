@@ -117,7 +117,16 @@ Commands can run concurrently. Tools must coordinate their own writes. Use
 `--cache-write` for exclusive access during maintenance or `--no-cache`
 for an empty, temporary cache. Neither flag affects project files or Nix tools.
 
-See [cache paths and upgrades](docs/recipes.md#reuse-a-cache) and the
+```sh
+cove cache info           # Show package cache size and location
+cove cache clean          # Empty the shared package cache
+cove gc --older-than 30d  # Release Nix tools idle for over 30 days
+```
+
+GC skips active tools. Nix can reclaim unused store paths on its next
+collection. Cove provisions released tools again on demand.
+See [cache cleanup](docs/recipes.md#clear-a-shared-cache),
+[tool retention](docs/recipes.md#release-unused-nix-tools) and the
 [pnpm install example](docs/recipes.md#downloads).
 
 ## Guides

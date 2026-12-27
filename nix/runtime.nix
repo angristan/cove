@@ -40,6 +40,8 @@ in
       else
         "/lib64/ld-linux-x86-64.so.2";
     ENV_BIN = "${pkgs.coreutils}/bin/env";
+    COREUTILS = "${pkgs.coreutils}/bin";
+    FIND = "${pkgs.findutils}/bin/find";
     CERT = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
     IP = "${pkgs.iproute2}/bin/ip";
     BWRAP = "${pkgs.bubblewrap}/bin/bwrap";

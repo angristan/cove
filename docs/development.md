@@ -44,6 +44,8 @@ Nix builds a separate [Blood test runner](../tests/main.blood). It copies
 itself into temporary workspaces to check file and socket isolation from
 inside Cove. On the host it checks provisioning, cancellation, argument
 handling, exit status, network groups and cache reuse across projects.
+It backdates manifests in temporary state to test GC, active tool locks
+and reprovisioning. Cache cleanup tests use the same temporary state.
 The runner uses [local registries](../tests/registry.blood) to test package
 downloads and offline installs. Cove provisions Node.js and pnpm inside
 the sandbox.
