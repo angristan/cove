@@ -29,6 +29,18 @@ priv fn cache_upgrade(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Std
     check(value == "$inode\nwarm\n", "cached data lost or copied on upgrade")?
     check(std.sys.Fs.stat("${old.state}/shared/go")?.inode == go_inode, "lost staged cache on retry")?
     check(!std.sys.Fs.exists("$base/npm/_cacache/marker")?, "live cache left in overlay base")?
+
+    // The previous release already shared npm and left empty mount points
+    // under cache/. Bun downloads still lived in the overlay base.
+    std.sys.Fs.remove("${old.state}/shared/.v2")?
+    std.sys.Fs.remove("${old.state}/shared/bun")?
+    let bun = "$base/xdg/.bun/install/cache"
+    std.sys.Fs.make_dir_all(bun)?
+    std.sys.write_text("$bun/marker", "saved")?
+    let saved = std.sys.Fs.stat("$bun/marker")?.inode
+    let _ = run(old, ["--cache-write", "--", "cat", "/cache/xdg/.bun/install/cache/marker"])?
+    check(std.sys.Fs.stat("${old.state}/shared/bun/marker")?.inode == saved, "lost Bun downloads on upgrade")?
+    check(std.sys.Fs.stat("${old.state}/shared/npm/marker")?.inode == inode, "replaced shared npm cache")?
     std.sys.Stdio.write_out("ok: cache upgrade and reuse after exclusive writes\n")?
 }
 
@@ -60,6 +72,46 @@ priv fn npm_cache(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
         test -n "$HTTPS_PROXY"
     "#])?
     std.sys.Stdio.write_out("ok: automatic npm content reuse, temporary logs and empty network cache\n")?
+}
+
+priv fn bun_cache(s: Suite)
+        needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let a = "${s.work}/bun"
+    let b = "${s.other}/bun"
+    let c = "${s.root}/offline"
+    for dir in [a.clone(), b.clone(), c.clone()] {
+        workspace(dir)?
+        std.sys.write_text("$dir/package.json", r#"{"private":true,"dependencies":{"fixture":"1.0.0"}}"#)?
+    }
+    let _ = expect(s, ["--packages", "bun", "--", "bun", "--version"], Options { seconds: 600 })?
+    let registry = "--registry=http://127.0.0.1:46251/"
+    let install: Vec<str> = ["--packages", "bun,nodejs,pnpm", GROUP, "bun", "--", "./fixture", "--fixture",
+        "bun", "bun", "install", "--ignore-scripts", registry.clone()]
+    let left = Options { cwd: a.clone() }
+    let right = Options { cwd: b.clone() }
+    let first = launch(s, install, left, true)?
+    defer std.sys.IoChild.abort(move first)
+    let second = launch(s, install, right, true)?
+    defer std.sys.IoChild.abort(move second)
+    check(ready(mut first, 15)? == "download\n" && ready(mut second, 15)? == "download\n",
+        "expected two concurrent Bun downloads")?
+    first.write_all(b"go\n")?
+    second.write_all(b"go\n")?
+    let _ = finish(mut first, install, left)?
+    let _ = finish(mut second, install, right)?
+
+    // Both local registries are gone. Only the lockfile crosses workspaces.
+    let _ = std.sys.Fs.copy_file("$a/bun.lock", "$c/bun.lock")?
+    let offline: Vec<str> = ["--packages", "bun", "--", "bun", "install", "--frozen-lockfile",
+        "--ignore-scripts", "--offline", registry]
+    let cold: Vec<str> = ["--no-cache"]
+    cold.append_cloned(offline)
+    let _ = expect(s, cold, Options { cwd: c.clone(), code: 1, error: "not in the cache" })?
+    let _ = expect(s, offline, Options { cwd: c.clone() })?
+    for dir in [a.clone(), b.clone(), c.clone()] {
+        check(text("$dir/node_modules/fixture/value")? == "offline", "missing Bun package in $dir")?
+    }
+    std.sys.Stdio.write_out("ok: concurrent Bun downloads and offline install in a third workspace\n")?
 }
 
 priv fn uv_cache(s: Suite) needs { std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {

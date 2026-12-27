@@ -106,8 +106,8 @@ interfaces work without specifying a device name.
 
 ## Caching
 
-Cove automatically reuses Go builds and modules, npm downloads, uv’s cache
-and Cargo’s registry across trusted projects. These commands can run in
+Cove automatically reuses Go builds and modules, Bun and npm downloads,
+uv’s cache and Cargo’s registry across trusted projects. Commands can run in
 parallel. For other caches, including pnpm’s store, use `--cache-write`
 to save changes. Use `--no-cache` to start with empty, temporary caches.
 Neither flag affects files in your project or the tools Nix provides.

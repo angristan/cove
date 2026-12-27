@@ -7,6 +7,7 @@ test "share only caches for selected tools, including versioned Go and Node.js" 
     assert uses_cache(["cargo", "rustc"], "cargo")
     assert uses_cache(["uv"], "uv")
     for dir in SHARED_CACHES {
-        assert !uses_cache(["pnpm", "bun", "gopls", "nodejs_24.pkgs.typescript"], dir.tool)
+        assert uses_cache(["bun"], dir.tool) == (dir.tool == "bun")
+        assert !uses_cache(["pnpm", "gopls", "nodejs_24.pkgs.typescript"], dir.tool)
     }
 }

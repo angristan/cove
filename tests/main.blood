@@ -34,6 +34,7 @@ priv fn suite(args: Vec<str>)
     cache_upgrade(s)?
     npm_cache(s)?
     if args.len() == 2 {
+        bun_cache(s)?
         uv_cache(s)?
         jekyll(s)?
         loader(s)?
@@ -50,7 +51,7 @@ pub fn main() -> u8 {
             if args.len() > 1 && args[0] == "--fixture" {
                 check(std.sys.Process.self_path()? == "/workspace/fixture", "run fixtures inside Cove")?
                 let guest = args.slice(1, args.len())
-                if guest[0] == "pnpm" || guest[0] == "cargo" {
+                if guest[0] == "pnpm" || guest[0] == "cargo" || guest[0] == "bun" {
                     registry(guest)?
                 } else {
                     network(guest)?

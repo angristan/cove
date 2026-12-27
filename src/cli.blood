@@ -31,7 +31,7 @@ priv fn usage() -> str {
         "--group          Share private loopback with live jobs in this directory and group.",
         "--browser-group  Share a separate private group where Chromium reports online without internet.",
         "--network        Enable the HTTPS CONNECT proxy for public destinations.",
-        "By default, share caches for Go modules and builds, npm content, uv and the Cargo registry.",
+        "By default, share caches for Go modules and builds, Bun installs, npm content, uv and the Cargo registry.",
         "Other /cache writes are temporary. Cache mode is independent of network access.",
         "--cache-write    Lock /cache exclusively and persist all changes.",
         "--no-cache       Start with empty, disposable sandbox caches.",

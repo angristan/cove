@@ -9,12 +9,13 @@ priv struct CacheDir {
     tool: str
 }
 
-priv const SHARED_CACHES: [CacheDir; 5] = [
+priv const SHARED_CACHES: [CacheDir; 6] = [
     CacheDir { name: "go", path: "go", tool: "go" },
     CacheDir { name: "go-build", path: "xdg/go-build", tool: "go" },
     CacheDir { name: "uv", path: "uv", tool: "uv" },
     CacheDir { name: "npm", path: "npm/_cacache", tool: "nodejs" },
     CacheDir { name: "cargo-registry", path: "cargo-registry", tool: "cargo" },
+    CacheDir { name: "bun", path: "xdg/.bun/install/cache", tool: "bun" },
 ]
 
 priv fn uses_cache(packages: Vec<str>, tool: str) -> bool {
@@ -44,26 +45,31 @@ priv fn cache_directory(root: str, path: str) -> bool needs { std.sys.Fs } fails
     true
 }
 
-// Move existing downloads once, without copying them. Publish the layout
+// The first shared layout left Bun under cache/xdg. Mark the new layout
 // only after all renames succeed; an interrupted launch can resume in place.
 priv fn init_shared(state: str) needs { Linux, std.sys.Fs, std.os.Libc, std.sys.Clock }
         fails { Failure, std.sys.IoError } {
-    if std.sys.Fs.exists("$state/shared")? { return }
+    if cache_directory(state, "shared/.v2")? { return }
     let init = lock_file("$state/cache-init.lock", .Exclusive)?
     defer std.os.close_quiet(move init)
-    if std.sys.Fs.exists("$state/shared")? { return }
+    if cache_directory(state, "shared/.v2")? { return }
     let lock = lock_file("$state/cache.lock", .ExclusiveNonBlocking)?
     defer std.os.close_quiet(move lock)
-    let stage = "$state/shared.tmp"
+    let upgrade = cache_directory(state, "shared")?
+    let stage = if upgrade { "$state/shared" } else { "$state/shared.tmp" }
     private_dir(stage)?
     for dir in SHARED_CACHES {
+        // Existing shared directories may also have empty mount points in
+        // the overlay base from an earlier --cache-write.
+        if upgrade && cache_directory(stage, dir.name)? { continue }
         if cache_directory("$state/cache", dir.path)? {
             let dst = "$stage/${dir.name}"
             if std.sys.Fs.exists(dst)? { fail Failure { message: "cache already exists: $dst" } }
             std.sys.Fs.rename("$state/cache/${dir.path}", dst)?
         }
     }
-    std.sys.Fs.rename(stage, "$state/shared")?
+    private_dir("$stage/.v2")?
+    if !upgrade { std.sys.Fs.rename(stage, "$state/shared")? }
 }
 
 priv fn mount_cache(mut cmd: Vec<str>, state: str, packages: Vec<str>, mode: CacheMode) -> std.os.Fd

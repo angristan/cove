@@ -57,8 +57,9 @@ priv fn cargo_files() -> Map<str, Vec<u8>>
 }
 
 // One GET per connection: an idle keep-alive socket must not block the next download.
-priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>)
-        needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>, sync_download: bool)
+        needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let waiting = sync_download
     while !std.tasks.scope_cancelled() {
         let client = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move client)
@@ -68,6 +69,13 @@ priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>)
         }
         let fields = (request.to_str() ?? "").split(" ")
         if fields.len() >= 3 && fields[0] == "GET" && files.get_view(fields[1]) is .Some(body) {
+            // Hold the first tarball until both Bun processes have missed the cache.
+            if waiting && fields[1] == "/file.tgz" {
+                waiting = false
+                std.sys.Stdio.write_out("download\n")?
+                let signal = std.bytes.Bytes.new()
+                if std.sys.Stdio.read_in(mut signal)? == 0 { return }
+            }
             std.sys.Net.send(client, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nETag: \"1\"\r\nConnection: close\r\n\r\n")?
             std.sys.Net.send(client, body.view_of())?
         } else {
@@ -77,11 +85,11 @@ priv fn serve_registry(listener: std.os.Fd, files: Map<str, Vec<u8>>)
 }
 
 priv fn registry(args: Vec<str>)
-        needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Env, std.tasks.Tasks }
+        needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
         fails { Failure, std.sys.IoError } {
     let cargo = args[0] == "cargo"
-    if !cargo && (args[0] != "pnpm" || args.len() < 2) {
-        fail Failure { message: "expected cargo or pnpm with install command" }
+    if !cargo && args.len() < 2 {
+        fail Failure { message: "expected an install command" }
     }
     std.sys.Fs.create_dir(PACKAGE_DIR)?
     let files = if cargo { cargo_files()? } else { npm_files()? }
@@ -90,7 +98,7 @@ priv fn registry(args: Vec<str>)
     defer std.sys.Net.close_quiet(move listener)
     let argv: Vec<str> = if cargo { ["cargo", "fetch"] } else { args.slice(1, args.len()) }
     scope {
-        let server = fork { serve_registry(listener, files)? }
+        let server = fork { serve_registry(listener, files, args[0] == "bun")? }
         defer server.cancel()
         package_command(argv, "")?
     }

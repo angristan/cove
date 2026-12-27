@@ -57,7 +57,7 @@ changes before running anything from it on the host.
 Linux [requires the underlying files to stay unchanged](https://docs.kernel.org/filesystems/overlayfs.html#changes-to-underlying-filesystems)
 while an OverlayFS mount is active. Cove holds a shared lock on the base
 cache and mounts each automatically saved directory from a separate location
-on the host. Go, npm, uv and Cargo coordinate their own writes. Cove mounts
+on the host. Go, Bun, npm, uv and Cargo coordinate their own writes. Cove mounts
 Cargo’s two package lock files alongside the registry so every Cargo process
 uses the same locks.
 

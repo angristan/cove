@@ -49,9 +49,10 @@ downloads and offline installs. Cove provisions Node.js and pnpm inside
 the sandbox.
 
 Host Nix may download missing packages. The optional suite also provisions
-Go, uv, Jekyll, Cargo, Clang, patchelf and Playwright browsers, which can
-require large downloads. It checks Go compiler reuse across workspaces,
-then runs a temporary Playwright spec to check visible text and
+Go, Bun, uv, Jekyll, Cargo, Clang, patchelf and Playwright browsers, which
+can require large downloads. It checks concurrent Bun installs, offline
+reuse in a third workspace and Go compiler reuse across workspaces.
+It also runs a temporary Playwright spec to check visible text and
 `navigator.onLine` in Chromium:
 
 ```sh

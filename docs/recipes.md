@@ -94,6 +94,7 @@ and update these caches at the same time, even while a server is running.
 | Package | Automatically saved | Path inside Cove |
 | --- | --- | --- |
 | `go` | Modules and compiled packages | `/cache/go`, `/cache/xdg/go-build` |
+| `bun` | Bun’s install cache | `/cache/xdg/.bun/install/cache` |
 | `nodejs` | npm’s content cache | `/cache/npm/_cacache` |
 | `uv` | uv’s cache | `/cache/uv` |
 | `cargo` | Registry index, downloads and sources | `/cache/cargo-registry` |
@@ -107,7 +108,7 @@ Choose a cache mode independently of `--network`:
 
 - **Default:** Changes to the directories above persist when you request
   the corresponding tool. Other writes under `/cache` are temporary,
-  including pnpm’s store, Bun’s cache and npm logs.
+  including pnpm’s store and npm logs.
 - **`--cache-write`:** Save all writes under `/cache`. This requires
   exclusive access. Use it for [pnpm installs](#downloads).
 - **`--no-cache`:** Start with an empty `/cache` and discard it on exit.
@@ -126,6 +127,15 @@ cove -- bash -ec 'echo temporary > /cache/example; cat /cache/example'
 # temporary
 cove -- cat /cache/example
 # saved
+```
+
+With a `bun.lock` in your project, you can populate Bun’s cache once and
+install the same dependencies in another checkout offline:
+
+```sh
+cove --network --packages bun -- bun install --frozen-lockfile --ignore-scripts
+# In the other checkout:
+cove --packages bun -- bun install --offline --frozen-lockfile --ignore-scripts
 ```
 
 Cove sets `XDG_CACHE_HOME` to `/cache/xdg`. Tools that write elsewhere
