@@ -18,7 +18,6 @@ jobs:
     env:
       NIX_CONFIG: |
         experimental-features = nix-command flakes
-        max-jobs = 2
     steps:
       - name: Fetch the public commit
         run: |
@@ -38,8 +37,11 @@ jobs:
           curl -fsSL --retry 3 "https://releases.nixos.org/nix/nix-2.35.6/$archive.tar.xz" -o nix.tar.xz
           echo "$sha  nix.tar.xz" | sha256sum --check
           tar -xf nix.tar.xz
-          "$archive/install" --no-daemon --no-channel-add --no-modify-profile
-          echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+          # Single-user Nix can fall back to an unsandboxed build on Ubuntu,
+          # exposing host LLVM libraries to Blood's standard library build.
+          printf '%s\n' 'sandbox = true' 'sandbox-fallback = false' 'max-jobs = 2' > nix.conf
+          "$archive/install" --daemon --yes --no-channel-add --nix-extra-conf-file nix.conf
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
 
       - name: Evaluate both architectures
         run: nix flake check --all-systems --no-build --no-write-lock-file
@@ -50,5 +52,5 @@ jobs:
       - name: Run all integration tests in NixOS
         if: runner.arch == 'X64'
         run: |
-          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          sudo setfacl -m g:nixbld:rw /dev/kvm
           nix build -L --no-link --no-write-lock-file .#integration
