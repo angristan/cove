@@ -10,21 +10,29 @@ dogrun   --packages bun   --   bun test
 
 ## 1. Find the tools on the host
 
+Before provisioning any tools, Dogrun takes a shared lock on **every**
+requested tool. For example, with `--packages nodejs,pnpm`, GC skips both
+tools even while Node.js is still building. The launcher holds these locks
+until the command exits, independently of `/cache`.
+
 Dogrun looks for a manifest keyed by the nixpkgs revision, the platform-specific
 package selection recipe and the name `bun`. The manifest lists the paths
 in the Nix store that Bun needs to run. Nix calls that set the *runtime closure*.
 
-On a cache miss, the launcher asks Nix to build the package’s binary output.
+If the manifest and its garbage collection root are valid, Dogrun can start
+the sandbox without invoking Nix, even while another package is being built.
+Multiple projects use the same store files.
+
+If the manifest is missing or malformed, or the root is missing or broken,
+Dogrun provisions the tool again. It asks Nix to build the package’s binary output.
 Nix can reuse a local result, fetch it from a binary cache or build it locally.
 Dogrun records the closure and keeps a garbage collection root so Nix retains
-the files. Missing tools queue behind one provisioning lock per state directory.
-A build can still use multiple cores.
+the files.
 
-On a hit, Dogrun checks the root and reads the manifest. It can start the sandbox
-without invoking Nix, even while another package is being built. Multiple
-projects use the same store files. Each launcher holds a shared lock on
-every requested tool from lookup through command exit. This lock is
-independent of `/cache`.
+Missing tools queue behind one provisioning lock per state directory.
+A build can still use multiple cores. Each package gets a separate
+[provisioning timeout](recipes.md#allow-more-time-to-provision-tools)
+that covers both the wait for the lock and the Nix commands.
 
 [`dogrun gc`](recipes.md#release-unused-nix-tools) tries each tool’s lock
 exclusively and skips busy tools. It checks the manifest timestamp under
@@ -117,9 +125,13 @@ home, but the project still contains whatever Bun wrote. This includes
 
 Dogrun is designed for development work you trust. It shares the host kernel,
 inherits the caller’s resource limits and leaves standard input, output and
-error connected. It sets no CPU, memory or disk quota. Shell expansion and
-redirection happen on the host unless you explicitly run a shell inside
-Dogrun. For example, `dogrun -- echo hello > file` opens `file` on the host.
+error connected. It sets no CPU, memory or disk quota.
+
+The host shell handles expansion, redirection and pipelines. For example,
+`dogrun -- echo hello > file` opens `file` on the host, and
+`dogrun -- echo hello | wc -c` runs `wc` on the host. To keep the
+[whole pipeline](recipes.md#run-a-pipeline) inside the sandbox, use
+`dogrun -- bash -eo pipefail -c 'echo hello | wc -c'`.
 
 Host Nix provisions tools before the sandbox starts. A command with network
 access can send out project files and cache contents, including logs. Any

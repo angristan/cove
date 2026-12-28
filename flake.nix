@@ -12,16 +12,48 @@
       ];
     in
     {
-      packages = eachSystem (system: {
-        default = self.packages.${system}.dogrun;
-        dogrun = import ./. { inherit nixpkgs system; };
-        smoke = import ./. {
-          inherit nixpkgs system;
-          smoke = true;
-        };
-      });
-      checks = eachSystem (system: {
-        inherit (self.packages.${system}) smoke;
-      });
+      packages = eachSystem (
+        system:
+        {
+          default = self.packages.${system}.dogrun;
+          dogrun = import ./. { inherit nixpkgs system; };
+          smoke = import ./. {
+            inherit nixpkgs system;
+            smoke = true;
+          };
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          integration = import ./nix/integration.nix {
+            inherit nixpkgs;
+            inherit (self.packages.${system}) dogrun smoke;
+          };
+        }
+      );
+      checks = eachSystem (
+        system:
+        {
+          inherit (self.packages.${system}) dogrun smoke;
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          repository =
+            let
+              pkgs = nixpkgs.legacyPackages.${system};
+            in
+            pkgs.runCommand "dogrun-repository"
+              {
+                nativeBuildInputs = [
+                  pkgs.cacert
+                  pkgs.actionlint
+                  pkgs.lychee
+                ];
+              }
+              ''
+                cd ${self}
+                actionlint .github/workflows/*.yml
+                lychee --offline --include-fragments README.md docs/*.md
+                touch "$out"
+              '';
+        }
+      );
     };
 }

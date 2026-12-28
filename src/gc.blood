@@ -12,6 +12,15 @@ priv fn store_name(name: str) -> bool {
             return false
         }
     }
+    // Match Nix's checkName, including the first dash-separated component.
+    let suffix = name[33..name.len()]
+    if suffix.len() > 211 || suffix == "." || suffix == ".." ||
+        suffix.starts_with(".-") || suffix.starts_with("..-") { return false }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        if c != '+' && c != '-' && c != '.' && c != '_' && c != '?' && c != '=' { return false }
+    }
     true
 }
 

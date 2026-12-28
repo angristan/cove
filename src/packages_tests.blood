@@ -1,0 +1,20 @@
+namespace dogrun
+
+test "provisioning timeout is a finite positive duration" {
+    assert provisioning_timeout("1")? == 1000000000
+    assert provisioning_timeout("1800")? == 1800000000000
+    for value in ["", "0", "-1", "+1", "1s", "1.5", "18446744073709551615"] {
+        assert (try provisioning_timeout(value)).is_err()
+    }
+}
+
+test "a manifest needs the binary output in its closure" {
+    let root = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-tool"
+    let lib = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-lib"
+    assert valid_manifest([root.clone(), lib.clone(), root.clone()])
+    assert !valid_manifest([])
+    assert !valid_manifest([root.clone()])
+    assert !valid_manifest([root.clone(), lib])
+    assert !valid_manifest([root.clone(), root.clone(), "$root bad name"])
+    assert !valid_manifest([root.clone(), root, "/not/a/store/path"])
+}

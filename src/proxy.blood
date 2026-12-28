@@ -19,7 +19,7 @@ priv fn start_proxy(mut cmd: Vec<str>, state: str) -> Proxy
     defer std.os.close_quiet(move reader)
     let proxy = spawn_proxy(state, move writer)?
     errdefer stop_proxy(move proxy)
-    let path = read_pipe(reader, true)?.trim()
+    let path = read_line(reader)?.trim()
     let parts = path.split("/")
     if parts.len() != 2 || !parts[0].starts_with("proxy-") || parts[1] != "connect" {
         fail Failure { message: "sandbox proxy did not start" }

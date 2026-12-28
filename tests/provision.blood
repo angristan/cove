@@ -5,14 +5,14 @@ priv fn backdate(path: str, days: i64) needs { std.sys.Fs, std.sys.Clock } fails
     std.sys.Fs.set_times_nofollow(path, .Omit, .At { value: time })?
 }
 
-priv fn node_dir(state: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn recipe_dir(state: str) -> str needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     let tools = "$state/tools"
     let pins = std.sys.Fs.list(tools)?
     check(pins.len() == 1, "expected one nixpkgs revision")?
     let pin = "$tools/${pins[0].name}"
     let recipes = std.sys.Fs.list(pin)?
     check(recipes.len() == 1, "expected one package recipe")?
-    "$pin/${recipes[0].name}/nodejs"
+    "$pin/${recipes[0].name}"
 }
 
 priv fn node_version(s: Suite, args: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
@@ -22,8 +22,27 @@ priv fn node_version(s: Suite, args: Vec<str>) -> str needs { std.sys.Process } 
     }
 }
 
+// The diagnostic confirms the child has tried the lock we hold.
+priv fn wait_queued(mut child: std.sys.IoChild, name: str)
+        needs { std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 5 * SECOND
+    let buf = std.bytes.Bytes.new()
+    let expected = "dogrun: waiting for provisioning slot for $name\n"
+    while buf.len() < expected.len() {
+        check(child.read_stderr_within(mut buf, remaining(deadline)?)? > 0, "cold launch did not queue")?
+    }
+    check(buf.view_of().eq(expected), "unexpected provisioning diagnostic")?
+}
+
+priv fn check_tool_busy(dir: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    let lock = std.sys.Fs.open("$dir/lock", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let busy = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)
+    check(busy is .Err(std.sys.IoError { kind: .WouldBlock, .. }), "queued tool is available to GC: $dir")?
+}
+
 priv fn provisioning(s: Suite)
-        needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.tasks.Tasks } fails { Failure, std.sys.IoError } {
     let version: Vec<str> = ["--packages", "nodejs", "--", "node", "-v"]
     // Drain every launch concurrently: the lock holder may fill stderr
     // while the other two processes are waiting for it.
@@ -37,7 +56,8 @@ priv fn provisioning(s: Suite)
         let third = three?
         check(first.starts_with("v") && first == second && first == third, "inconsistent Node versions")?
     }
-    let dir = node_dir(s.state)?
+    let recipe = recipe_dir(s.state)?
+    let dir = "$recipe/nodejs"
     let root = "$dir/root"
     {
         let lock = std.sys.Fs.open("${s.state}/provision.lock", .ReadWrite)?
@@ -54,33 +74,38 @@ priv fn provisioning(s: Suite)
             }
             break
         }
-        let inode = std.sys.Fs.stat_fd(lock)?.inode
         let _ = expect(s, version, Options { seconds: 10 })?
+
+        // Cold pnpm queues first. GC must skip Node even before its turn.
+        let both: Vec<str> = ["--no-cache", "--packages", "pnpm,nodejs", "--", "node", "-v"]
+        let preview: Vec<str> = ["gc", "--dry-run"]
+        backdate("$dir/paths", 31)?
+        let pending = start(s, both)?
+        defer std.sys.IoChild.abort(move pending)
+        wait_queued(mut pending, "pnpm")?
+        check_tool_busy("$recipe/pnpm")?
+        // A preflight refresh must not mask a missing package lock.
+        backdate("$dir/paths", 31)?
+        check(expect(s, preview, Options { short: true })?.contains("eligible: 0."),
+            "GC included Node while pnpm was queued")?
+        check_tool_busy(dir)?
+        stop(mut pending, std.sys.SIGKILL)?
+        check(expect(s, preview, Options { short: true })?.contains("$dir\tlast requested "),
+            "expired Node was not eligible after cancellation")?
+        let _ = expect(s, both, Options {
+            shell: r#"DOGRUN_PROVISION_TIMEOUT=1 exec "$@""#,
+            seconds: 5, code: 125, error: "timed out waiting for provisioning",
+        })?
+
         let target = std.sys.Fs.read_link(root)?
         backdate("$dir/paths", 31)?
         let expired = std.sys.Fs.stat("$dir/paths")?.modified
         std.sys.Fs.remove(root)?
         let cold = start(s, version)?
         defer std.sys.IoChild.abort(move cold)
-        // A slow launch alone doesn't prove the child reached flock.
-        let deadline = std.sys.Clock.now() + 5 * SECOND
-        let queued = loop {
-            let locks = text("/proc/locks")?
-            let found = for line in locks.lines() {
-                let fields = line.split_whitespace()
-                if fields.len() > 6 && fields[1] == "->" && fields[2] == "FLOCK" &&
-                    fields[3] == "ADVISORY" && fields[4] == "WRITE" &&
-                    fields[5] == "${cold.pid()}" && fields[6].ends_with(":$inode") { break true }
-            } else { false }
-            if found || std.sys.Clock.now() >= deadline { break found }
-            std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
-        }
-        check(queued, "cold launch did not queue on the provisioning lock")?
+        wait_queued(mut cold, "nodejs")?
         check(std.sys.Fs.stat("$dir/paths")?.modified > expired, "repair inherited an expired timestamp")?
-        let package_lock = std.sys.Fs.open("$dir/lock", .ReadWrite)?
-        defer std.sys.Fs.close_quiet(move package_lock)
-        let busy = try std.sys.Fs.lock(package_lock, .ExclusiveNonBlocking)
-        check(busy is .Err(std.sys.IoError { kind: .WouldBlock, .. }), "queued tool is available to GC")?
+        check_tool_busy(dir)?
         stop(mut cold, std.sys.SIGKILL)?
         check(!std.sys.Fs.exists(root)?, "queued launch recreated a GC root")?
         // Simulate the disk state left by cancellation just after Nix
@@ -90,16 +115,41 @@ priv fn provisioning(s: Suite)
         check(std.sys.Fs.exists(root)?, "GC removed a newly repaired root")?
         std.sys.Fs.remove(root)?
     }
-    let _ = run(s, version)?
+    // Let the real Nix client connect but never reply to its handshake.
+    // The following successful cold launch also checks the slot was released.
+    {
+        let work = std.sys.Fs.open(s.work, .Read)?
+        defer std.sys.Fs.close_quiet(move work)
+        let listener = std.sys.Unix.listen("/proc/self/fd/${work.borrow().raw_fd()}/daemon", 1)?
+        defer std.sys.Net.close_quiet(move listener)
+        let _ = expect(s, version, Options {
+            shell: r#"NIX_REMOTE=unix:///proc/$BASHPID/cwd/daemon DOGRUN_PROVISION_TIMEOUT=1 exec "$@""#,
+            seconds: 5, code: 125, error: "timed out provisioning nodejs",
+        })?
+    }
+    std.sys.Fs.remove("${s.work}/daemon")?
+    let before = run(s, version)?
     let restored = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(root))?
     check(restored.kind is .Dir, "missing restored GC root")?
-    std.sys.Stdio.write_out("ok: cold provisioning queue, warm launch and GC root recovery\n")?
+
+    // Keep the root and first line valid so only the closure needs repair.
+    let paths = "$dir/paths"
+    let manifest = text(paths)?
+    let target = std.sys.Fs.read_link(root)?
+    let invalid = std.bytes.of_str("$target\n")
+    invalid.push(255)
+    std.sys.Fs.write(paths, invalid)?
+    check(run(s, version)? == before && text(paths)? == manifest, "Nix did not repair invalid UTF-8")?
+    std.sys.write_text(paths, "$target\n$target\n$target bad name\n")?
+    check(run(s, version)? == before && text(paths)? == manifest, "Nix did not repair invalid closure paths")?
+    std.sys.Stdio.write_out("ok: provisioning queue, timeout, warm launch, GC root and manifest recovery\n")?
 }
 
 priv fn maintenance(s: Suite)
         needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let cache = "${s.state}/cache"
-    let dir = node_dir(s.state)?
+    let recipe = recipe_dir(s.state)?
+    let dir = "$recipe/nodejs"
     let paths = "$dir/paths"
     let root = "$dir/root"
     let target = std.sys.Fs.read_link(root)?

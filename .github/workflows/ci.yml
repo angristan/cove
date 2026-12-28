@@ -1,0 +1,54 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      NIX_CONFIG: |
+        experimental-features = nix-command flakes
+        max-jobs = 2
+    steps:
+      - name: Fetch the public commit
+        run: |
+          git init -q
+          git fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+
+      - name: Install Nix
+        working-directory: ${{ runner.temp }}
+        run: |
+          case "$(uname -m)" in
+            x86_64) sha=b12ab64a291e41846b9da37b7f56eafa7683deaa267bafb2ed43440ab2f45f13 ;;
+            aarch64) sha=1f177b572baadf8c09750028f047fe943a3615a34f3e4a43927367a1e0120801 ;;
+            *) exit 1 ;;
+          esac
+          archive="nix-2.35.6-$(uname -m)-linux"
+          curl -fsSL --retry 3 "https://releases.nixos.org/nix/nix-2.35.6/$archive.tar.xz" -o nix.tar.xz
+          echo "$sha  nix.tar.xz" | sha256sum --check
+          tar -xf nix.tar.xz
+          "$archive/install" --no-daemon --no-channel-add --no-modify-profile
+          echo "$HOME/.nix-profile/bin" >> "$GITHUB_PATH"
+
+      - name: Evaluate both architectures
+        run: nix flake check --all-systems --no-build --no-write-lock-file
+
+      - name: Build and test natively
+        run: nix flake check -L --no-write-lock-file
+
+      - name: Run all integration tests in NixOS
+        if: runner.arch == 'X64'
+        run: |
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+          nix build -L --no-link --no-write-lock-file .#integration

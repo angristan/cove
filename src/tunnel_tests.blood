@@ -15,3 +15,34 @@ test "CONNECT reads only the first line and enforces the header limit" {
         assert (try request(fd)).is_err()
     }
 }
+
+priv fn expect_bytes(fd: std.os.Fd, expected: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    assert std.sys.Net.readable(fd)? == expected.len()
+    let data = std.bytes.Bytes.new()
+    while data.len() < expected.len() { assert std.sys.Net.recv(fd, mut data)? > 0 }
+    assert data.view_of().eq(expected)
+}
+
+test "CONNECT acknowledges the request and relays binary data both ways until EOF" {
+    provide { Socket, std.sys.Clock.Live, std.sys.Unix.Live, std.sys.Net.Live } {
+        let (client, server) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move server)
+        let (upstream, origin) = std.sys.Unix.pair()?
+        defer std.sys.Net.close_quiet(move upstream)
+        defer std.sys.Net.close_quiet(move origin)
+        let fd = server.borrow().raw_fd()
+        std.sys.Net.send(client, "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n")?
+        assert destination(request(fd)?)? == "example.org"
+        assert acknowledge_connect(fd)
+        expect_bytes(client, b"HTTP/1.1 200 Connection Established\r\n\r\n")?
+
+        // Both directions are ready on the first poll. The next sees EOF.
+        std.sys.Net.send(client, b"\x00ping\xff")?
+        std.sys.Net.send(origin, b"\x80pong\x00")?
+        std.sys.Net.shutdown_write(client)?
+        tunnel(fd, upstream.borrow().raw_fd())
+        expect_bytes(origin, b"\x00ping\xff")?
+        expect_bytes(client, b"\x80pong\x00")?
+    }
+}

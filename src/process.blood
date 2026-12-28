@@ -8,7 +8,7 @@ priv fn pipe() -> (std.os.Fd, std.os.Fd) needs { std.sys.ProcSys } fails { Failu
     (std.os.from_raw(pair.read), std.os.from_raw(pair.write))
 }
 
-priv fn read_pipe(fd: std.os.Fd, line: bool) -> str needs { std.os.Libc } fails { Failure } {
+priv fn read_line(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Failure } {
     let data = std.bytes.Bytes.new()
     let buf = Vec.filled<u8>(8192, 0)
     loop {
@@ -17,7 +17,7 @@ priv fn read_pipe(fd: std.os.Fd, line: bool) -> str needs { std.os.Libc } fails 
         }
         if n == 0 { break }
         data.push_bytes(buf[..n])
-        if line && buf[n - 1] == '\n' { break }
+        if buf[n - 1] == '\n' { break }
         if data.len() > 16777216 { fail Failure { message: "unexpectedly large helper output" } }
     }
     data.to_str() catch { std.Malformed { .. } => fail Failure { message: "invalid helper output" } }
@@ -108,18 +108,30 @@ priv fn wait(pid: i32) -> u8 needs { std.sys.ProcSys } fails { Failure } {
     }
 }
 
-priv fn output(move argv: Vec<str>) -> str needs { Linux, std.os.Libc, std.sys.ProcSys, std.sys.Env } fails { Failure } {
+// One wall-clock budget covers the queue, Nix build and closure query.
+// run_bytes kills and reaps the process group on timeout. __child also
+// arms the parent-death signal for cancellation of the launcher itself.
+priv fn nix_output(move argv: Vec<str>, name: str, deadline: u64) -> str
+        needs { Linux, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command("/proc/self/exe")
+    cmd.args = ["__child", "${Linux.pid()}"]
+    cmd.args.append_move(move argv)
+    cmd.cwd = "/"
+    cmd.stderr = .Inherit
     let env: Vec<str> = []
     for key in ["HOME", "USER", "LOGNAME", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "NIX_REMOTE", "NIX_SSL_CERT_FILE"] {
         if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
     }
-    let (reader, writer) = pipe()?
-    defer std.os.close_quiet(move reader)
-    let pid = {
-        defer std.os.close_quiet(move writer)
-        spawn(Child { args: argv, env, cwd: "/", input: -1, output: writer.borrow().raw_fd(), supervised: true })?
+    cmd.env = .Some(move env)
+    let timeout = Failure { message: "timed out provisioning $name (DOGRUN_PROVISION_TIMEOUT)" }
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail timeout }
+    cmd.timeout_ns = deadline - now
+    let result = std.sys.run_bytes(cmd, 16777216) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail timeout
+        _ => ?
     }
-    let result = read_pipe(reader, false)?
-    if wait(pid)? != 0 { fail Failure { message: "could not provision pinned Nix package" } }
-    result
+    if result.truncated { fail Failure { message: "unexpectedly large Nix output for $name" } }
+    if result.status != .Code(0) { fail Failure { message: "could not provision pinned Nix package: $name" } }
+    result.stdout.to_str() catch { std.Malformed {} => fail Failure { message: "invalid Nix output for $name" } }
 }

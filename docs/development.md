@@ -1,12 +1,16 @@
 # Build and test Dogrun
 
-Use a regular account on Linux. The [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.25#readme)
-requires x86-64-v3 or an ARM64 CPU such as Graviton2 or the Raspberry Pi 5’s
-Cortex-A76. ARM64 support is experimental.
+Use a regular account on Linux. On x86-64, the [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.25#readme)
+requires an x86-64-v3 CPU. On ARM64, the compiler runs on any 64-bit Arm CPU,
+but [the programs it builds](https://github.com/grisetio/blood-nix#platforms)
+require Armv8.2 with dot product. ARM64 support is experimental.
 
-Enable `nix-command` and `flakes` in Nix. The integration
-suite also needs Bash, a kernel with Landlock ABI 10 or later, unprivileged
-user namespaces and dummy network interfaces.
+Enable `nix-command` and `flakes` in Nix. To run the integration suite,
+you’ll also need Bash and coreutils on the host, a kernel with Landlock
+ABI 10 or later, unprivileged user namespaces and dummy network interfaces.
+The runner executes files in temporary workspaces. If `/tmp` is mounted
+`noexec`, set `TMPDIR` to a writable directory on a filesystem that allows
+execution.
 
 ```sh
 git clone https://github.com/angristan/dogrun.git
@@ -16,12 +20,18 @@ nix build -L
 ./result/bin/dogrun --help
 ```
 
-The [build](../default.nix) pins the Blood toolchain, generates the
+`nix flake check` builds both the CLI and the integration test runner.
+On x86-64 it also checks the workflow and local documentation links.
+`nix build -L` gives you the CLI at `./result/bin/dogrun`.
+
+The [CLI build](../default.nix) pins the Blood toolchain, generates the
 [configuration](../src/config.blood) with store paths, runs the native Blood
 tests, type checks and lints the package, then builds a release binary.
 The Blood tests cover the [proxy policy](../src/egress.blood) with local
 DNS and route fixtures. A [socket test](../src/dial_tests.blood) checks that Dogrun
-never connects if interface binding fails. The launcher calls libc and the
+never connects if interface binding fails. Another [test](../src/tunnel_tests.blood)
+uses local sockets to check that a successful CONNECT tunnel relays data in
+both directions without internet access. The launcher calls libc and the
 Linux kernel through Blood’s foreign function interface. The compiler stays
 out of the sandbox.
 
@@ -36,21 +46,27 @@ rmdir "$demo"
 
 ## Integration tests
 
+`nix flake check` doesn’t run the integration suite. Run it explicitly on
+the host where you intend to use Dogrun to verify that it allows the
+namespace and filesystem operations needed at runtime:
+
 ```sh
 nix run .#smoke -- ./result/bin/dogrun
 ```
 
-Nix builds a separate [Blood test runner](../tests/main.blood). It copies
-itself into temporary workspaces to check file and socket isolation from
-inside Dogrun. On the host it checks provisioning, cancellation, argument
-handling, exit status, network groups and cache reuse across projects.
+The [Blood test runner](../tests/main.blood) copies itself into temporary
+workspaces to check file and socket isolation from inside Dogrun. On the
+host it checks provisioning, cancellation, argument handling, exit status,
+network groups and cache reuse across projects.
 It backdates manifests in temporary state to test GC, active tool locks
 and reprovisioning. Cache cleanup tests use the same temporary state.
-The runner uses [local registries](../tests/registry.blood) to test package
-downloads and offline installs. Dogrun provisions Node.js and pnpm inside
-the sandbox.
 
-Host Nix may download missing packages. The optional suite also provisions
+Nix provisions Node.js and pnpm on the host before Dogrun starts the
+sandbox. Nix may download missing tools. Inside the sandbox, the runner
+uses [local registries](../tests/registry.blood) to test package downloads
+and offline installs.
+
+The optional suite also provisions
 Go, Bun, uv, Jekyll, Cargo, Clang, patchelf and Playwright browsers, which
 can require large downloads. It checks concurrent Bun installs, offline
 reuse in a third workspace and Go compiler reuse across workspaces.
@@ -61,6 +77,18 @@ It also runs a temporary Playwright spec to check visible text and
 nix run .#smoke -- ./result/bin/dogrun --toolchains
 ```
 
-`nix flake check` builds the runner. Run the suite on the host where you
-intend to use Dogrun to verify that it allows the namespace and filesystem
-operations needed at runtime.
+## Continuous integration
+
+[GitHub Actions](../.github/workflows/ci.yml) evaluates both architectures
+and runs the build and unit tests on native x86-64 and ARM64 runners.
+The full integration suite runs on x86-64 in a [NixOS VM](../nix/integration.nix)
+with a recent kernel and no network adapter. Its Nix store includes the
+test dependencies so Dogrun can provision them offline.
+
+To reproduce that job on x86-64 Linux with KVM available to the Nix builder:
+
+```sh
+nix build -L --no-link .#integration
+```
+
+Nix can reuse a previous result. Add `--rebuild` to rerun a cached test.

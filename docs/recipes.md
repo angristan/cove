@@ -35,6 +35,9 @@ If the example fails, check the [requirements](../README.md#try-it) and
 
 ## Pick tools for one command
 
+The test commands assume you already have the project’s dependencies.
+See [Downloads](#downloads) for a fresh checkout.
+
 ```sh
 dogrun --packages nodejs,pnpm -- pnpm test
 dogrun --packages go -- go test ./...
@@ -48,9 +51,42 @@ The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
 `playwright-browsers` to specific outputs. It accepts neither Nix expressions
 nor arbitrary flake URLs.
 
-Use `-- bash -ec '…'` for pipelines, redirects and multiple commands. Save
-results in `/workspace` if you want to keep them. The compiler example leaves
-the executable in `/tmp`, so it disappears on exit.
+Save results in `/workspace` if you want to keep them. The compiler example
+leaves the executable in `/tmp`, so it disappears on exit.
+
+### Run a pipeline
+
+In `dogrun --packages go -- go test ./... | tee test.log`, `go test` runs
+inside Dogrun and `tee` runs on the host. By default, the shell reports
+the exit status of `tee` even if the tests fail. Run the whole pipeline
+inside Dogrun with Bash:
+
+```sh
+dogrun --packages go -- bash -eo pipefail -c 'go test ./... | tee test.log'
+```
+
+The single quotes keep the host shell from interpreting `|` or redirects
+like `>`. With `pipefail`, the pipeline fails if any stage fails. `-e`
+stops Bash on that failure. You keep `test.log` in the project either way.
+
+### Allow more time to provision tools
+
+If a tool needs a long local build, set `DOGRUN_PROVISION_TIMEOUT` **on the
+host** to a positive whole number of seconds. The default is `1800` (30 minutes).
+
+```sh
+DOGRUN_PROVISION_TIMEOUT=3600 dogrun --packages llvmPackages.clang -- clang --version
+```
+
+Each package that needs provisioning gets its own deadline. Waiting in the
+queue, running `nix build` and querying the package’s dependencies all count
+toward that limit. Cached tools skip the queue. The timeout doesn’t apply
+to cache hits or to the command inside the sandbox.
+
+If provisioning times out, Dogrun exits with status `125` before starting
+your command. Check for other launches using the same state directory and
+read any preceding Nix errors. A build in the Nix daemon can continue
+after Dogrun stops the Nix client.
 
 ## Downloads
 
@@ -78,10 +114,15 @@ The selected interface and gateway must appear together in
 `ip -4 route show default`. Dogrun also checks that binding to the interface
 keeps the same route.
 
-If you get a `403`, check for a route without a gateway or a VPN that
-routes the destination through a different interface or gateway. Dogrun
-rejects the request instead of trying another interface. These checks
-apply to `--network`. Nix uses the host’s network to provision tools.
+A `403` **in response to CONNECT** means Dogrun couldn’t open the tunnel.
+Check the destination and port, then DNS on the host. Dogrun rejects the
+whole answer if any IPv4 address is non-public. A failed DNS lookup, a
+route without a gateway, a VPN that changes the route or a failed TCP
+connection can all produce the same `403`. If CONNECT succeeded and the
+site returned `403` over HTTPS, check your access to the site.
+
+These checks apply to `--network`. Nix uses the host’s network to provision
+tools before the sandbox starts, even for an offline command.
 
 ## Reuse a cache
 
@@ -275,5 +316,8 @@ independent networks, even with the same name.
 | Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces. Run as a regular user. |
 | `sandbox cache busy` | Migration, `cache clean` or `--cache-write` needs exclusive access. Stop other cached commands, retry later or use `--no-cache` for a temporary cache. |
 | `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |
-| `could not provision pinned Nix package` | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |
+| Nix failed to provision a package | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |
+| Invalid `DOGRUN_PROVISION_TIMEOUT` | Set a positive whole number of seconds on the host, without a suffix, or unset the variable to restore the default. |
+| Provisioning timed out | Check for a busy queue or a slow Nix build. [Adjust the timeout](#allow-more-time-to-provision-tools) on the host if needed. |
+| `403` during CONNECT | Check the [proxy requirements](#downloads), including DNS, the host route and connectivity to port 443. |
 | A client cannot reach a server | Match the directory, state, group flag and name. The host browser cannot reach a private group directly. |

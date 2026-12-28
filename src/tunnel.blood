@@ -67,9 +67,12 @@ priv fn send_all(fd: i32, data: [u8]) -> bool needs { Socket, std.sys.Clock } {
     true
 }
 
-priv fn tunnel(upstream: i32) needs { Socket, std.sys.Clock } {
-    if !send_all(0, "HTTP/1.1 200 Connection Established\r\n\r\n") { return }
-    let pair = [readable(0), readable(upstream)]
+priv fn acknowledge_connect(client: i32) -> bool needs { Socket, std.sys.Clock } {
+    send_all(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
+}
+
+priv fn tunnel(client: i32, upstream: i32) needs { Socket, std.sys.Clock } {
+    let pair = [readable(client), readable(upstream)]
     let bytes = Vec.filled<u8>(65536, 0)
     while (Socket.poll(mut pair, 90000) ?? 0) > 0 {
         for i in 0..2 {
@@ -90,5 +93,5 @@ priv fn serve_connect()
         return
     }
     defer std.sys.Net.close_quiet(move fd)
-    tunnel(fd.borrow().raw_fd())
+    if acknowledge_connect(0) { tunnel(0, fd.borrow().raw_fd()) }
 }

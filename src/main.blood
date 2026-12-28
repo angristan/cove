@@ -89,7 +89,7 @@ priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
 }
 
 priv fn run(move opt: Options, move exe: str) -> u8
-        needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock }
+        needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio }
         fails { Failure, std.sys.IoError } {
     let Options { packages, network, cache, command } = move opt
     let work = std.sys.Fs.resolve(".")?

@@ -12,8 +12,8 @@ let
   name = if smoke then "dogrun-smoke" else "dogrun";
   sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
-    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/ce933903670d402ed4b2dcd1040fa4c2501c8c09";
-    sha256 = "sha256-t3n9tYW7bHJ3ZwA9OkbWI+EG/zG1sIAizRPB30V/Keo=";
+    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/de6fe54b484a098be4a10147310fe958591a29f4";
+    sha256 = "sha256-Pn6VP3MAGnpnaXUaOhYVxJv5aDk+7TMwEFPqbjku1Es=";
   };
   blood = (import bloodNix { inherit pkgs; }).blood.override {
     callPackage =

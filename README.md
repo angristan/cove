@@ -13,6 +13,10 @@ your project, a [shared cache](#caching), a temporary home and a clean
 environment. They run
 **offline by default**. Add [`--network`](#internet-access) for internet access.
 
+These examples assume your project’s dependencies are already installed,
+vendored or cached. In a fresh checkout, you may need to
+[download them first](docs/recipes.md#downloads).
+
 ```sh
 # In a JavaScript project
 dogrun --packages bun -- bun test
