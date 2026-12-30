@@ -152,7 +152,7 @@ priv fn sandbox(move cmd: Vec<str>, fd: i32, policy: Policy, move command: Vec<s
     if fd >= 0 { cmd.append_move(["--sync-fd", "$fd"]) }
     cmd.append_move(["--remount-ro", "/", "--", "/run/launch", "inside", policy.name()])
     cmd.append_move(move command)
-    let pid = spawn(Child { args: cmd, sync_fd: fd, supervised: true })?
+    let pid = spawn(Child { args: child_args(move cmd)?, sync_fd: fd, supervised: true })?
     wait(pid)?
 }
 

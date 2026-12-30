@@ -84,7 +84,7 @@ priv fn write_map(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoE
 priv fn ip(move args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure } {
     let cmd: Vec<str> = [config("IP")]
     cmd.append_move(move args)
-    let pid = spawn(Child { args: cmd, cwd: "/", input: -1 })?
+    let pid = spawn(Child { args: child_args(move cmd)?, cwd: "/", input: -1 })?
     if wait(pid)? != 0 { fail Failure { message: "cannot configure browser group interface" } }
 }
 

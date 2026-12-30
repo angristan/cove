@@ -1,5 +1,13 @@
 namespace dogrun
 
+test "child commands require a program and preserve empty arguments" {
+    assert (try child_args([])).is_err()
+    assert (try child_args(["", "arg"])).is_err()
+    assert child_args(["/bin/true"])?.first() == "/bin/true"
+    let args = child_args(["/bin/printf", "", "a b"])?
+    assert args.into_vec() == ["/bin/printf", "", "a b"]
+}
+
 test "directory boundaries include the root and exclude prefix matches" {
     assert within("/work/a", "/work")
     assert within("/work", "/")

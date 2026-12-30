@@ -12,8 +12,8 @@ let
   name = if smoke then "dogrun-smoke" else "dogrun";
   sources = if smoke then ./tests else ./src;
   bloodNix = builtins.fetchTarball {
-    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/de6fe54b484a098be4a10147310fe958591a29f4";
-    sha256 = "sha256-Pn6VP3MAGnpnaXUaOhYVxJv5aDk+7TMwEFPqbjku1Es=";
+    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/f4be4e1a9e4cd33d650528ee950029fcf42f47b3";
+    sha256 = "sha256-9czbcoJ07fh3nOBcK2E16pr87hH6tRq2kDvuRuf8ji4=";
   };
   blood = (import bloodNix { inherit pkgs; }).blood.override {
     callPackage =
@@ -24,14 +24,13 @@ let
       if baseNameOf path == "unwrapped.nix" then
         package.overrideAttrs {
           BLOOD_OFFLINE = "1";
-          BLOOD_DAEMON = "0";
           preInstall = "export BLOOD_JOBS=$NIX_BUILD_CORES";
         }
       else
         package;
   };
 in
-assert blood.version == "0.0.25";
+assert blood.version == "0.0.28";
 assert builtins.elem system [
   "x86_64-linux"
   "aarch64-linux"
@@ -41,7 +40,6 @@ pkgs.runCommand name
     meta.mainProgram = name;
     nativeBuildInputs = [ blood ];
     BLOOD_OFFLINE = "1";
-    BLOOD_DAEMON = "0";
     BLOOD_TOOLCHAIN = "local";
     BLOOD_DIRECT_LD = "0";
     src = pkgs.lib.fileset.toSource {

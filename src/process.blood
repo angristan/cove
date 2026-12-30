@@ -24,7 +24,7 @@ priv fn read_line(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Failure } 
 }
 
 priv struct Child {
-    args: Vec<str>
+    args: std.NonEmptyVec<str>
     env: Vec<str> = []
     cwd: str = ""
     // -1 redirects the stream to /dev/null.
@@ -32,6 +32,14 @@ priv struct Child {
     output: i32 = 1
     sync_fd: i32 = -1
     supervised: bool = false
+}
+
+priv fn child_args(move argv: Vec<str>) -> std.NonEmptyVec<str> fails { Failure } {
+    let .Ok(args) = std.NonEmptyVec.from_vec(move argv) else {
+        fail Failure { message: "missing child program" }
+    }
+    if args.first().is_empty() { fail Failure { message: "empty child program" } }
+    args
 }
 
 priv fn redirect(mut actions: std.sys.SpawnActions, src: i32, dest: i32) needs { std.sys.ProcSys } fails { Failure } {
@@ -61,14 +69,15 @@ priv fn spawn(move child: Child) -> i32 needs { Linux, std.sys.ProcSys } fails {
     if !cwd.is_empty() && std.sys.actions_dir(mut actions, cwd) != 0 {
         fail Failure { message: "cannot set child working directory" }
     }
+    let program = args.first().to_owned()
+    let path = if supervised { "/proc/self/exe" } else { program }
     let argv: Vec<str> = []
     if supervised {
-        argv.append_move(["/proc/self/exe", "__child", "${Linux.pid()}"])
+        argv.append_move([path.clone(), "__child", "${Linux.pid()}"])
     }
-    let program = args[0].clone()
-    argv.append_move(move args)
+    argv.append_move(args.into_vec())
     let pid = std.sys.SpawnPid { value: 0 }
-    let rc = std.sys.ProcSys.spawn_attrs(mut pid, argv[0], .Some(actions), .None, argv, env) catch {
+    let rc = std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(actions), .None, argv, env) catch {
         e => fail Failure { message: "cannot spawn $program (errno ${e.code})" }
     }
     if rc != 0 || pid.value <= 0 { fail Failure { message: "could not start $program ($rc)" } }

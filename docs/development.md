@@ -1,8 +1,8 @@
 # Build and test Dogrun
 
-Use a regular account on Linux. On x86-64, the [pinned Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.25#readme)
+Use a regular account on Linux. On x86-64, [Blood 0.0.28](https://github.com/anomalyco/blood/tree/v0.0.28#readme)
 requires an x86-64-v3 CPU. On ARM64, the compiler runs on any 64-bit Arm CPU,
-but [the programs it builds](https://github.com/grisetio/blood-nix#platforms)
+but [the programs it builds](https://github.com/grisetio/blood-nix/tree/f4be4e1a9e4cd33d650528ee950029fcf42f47b3#platforms)
 require Armv8.2 with dot product. ARM64 support is experimental.
 
 Enable `nix-command` and `flakes` in Nix. To run the integration suite,
@@ -43,6 +43,11 @@ demo=$(mktemp -d)
 (cd "$demo" && "$dogrun" -- bash -ec 'pwd; whoami')
 rmdir "$demo"
 ```
+
+The daily [Blood release check](../.github/workflows/blood-release.yml)
+fails when the pinned version differs from the latest stable release.
+Review the migration notes before changing the pin. The check has read-only
+access and runs separately from CI.
 
 ## Integration tests
 

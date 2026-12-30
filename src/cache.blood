@@ -2,7 +2,7 @@ namespace dogrun
 
 // Keep the lock in the helper too, including if Dogrun is killed mid-clean.
 priv fn cache_helper(lock: std.os.Fd, move args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure } {
-    let pid = spawn(Child { args, input: -1, cwd: "/", sync_fd: lock.borrow().raw_fd() })?
+    let pid = spawn(Child { args: child_args(move args)?, input: -1, cwd: "/", sync_fd: lock.borrow().raw_fd() })?
     if wait(pid)? != 0 { fail Failure { message: "cache maintenance failed" } }
 }
 
