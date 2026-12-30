@@ -44,11 +44,6 @@ demo=$(mktemp -d)
 rmdir "$demo"
 ```
 
-The daily [Blood release check](../.github/workflows/blood-release.yml)
-fails when the pinned version differs from the latest stable release.
-Review the migration notes before changing the pin. The check has read-only
-access and runs separately from CI.
-
 ## Integration tests
 
 `nix flake check` doesn’t run the integration suite. Run it explicitly on
