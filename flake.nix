@@ -27,6 +27,10 @@
             inherit nixpkgs;
             inherit (self.packages.${system}) dogrun smoke;
           };
+          # Let Nix prepare the VM while it builds the native checks.
+          ci = nixpkgs.legacyPackages.${system}.linkFarm "dogrun-ci" (
+            self.checks.${system} // { inherit (self.packages.${system}) integration; }
+          );
         }
       );
       checks = eachSystem (

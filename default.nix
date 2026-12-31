@@ -38,6 +38,7 @@ assert builtins.elem system [
 pkgs.runCommand name
   {
     meta.mainProgram = name;
+    passthru = { inherit blood; };
     nativeBuildInputs = [ blood ];
     BLOOD_OFFLINE = "1";
     BLOOD_TOOLCHAIN = "local";

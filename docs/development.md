@@ -85,10 +85,13 @@ The full integration suite runs on x86-64 in a [NixOS VM](../nix/integration.nix
 with a recent kernel and no network adapter. Its Nix store includes the
 test dependencies so Dogrun can provision them offline.
 
-To reproduce that job on x86-64 Linux with KVM available to the Nix builder:
+On x86-64 Linux with KVM available to the Nix builder, run all native checks
+and the integration suite together. Nix can prepare the VM while it builds
+Dogrun:
 
 ```sh
-nix build -L --no-link .#integration
+nix build -L --no-link .#ci
 ```
 
-Nix can reuse a previous result. Add `--rebuild` to rerun a cached test.
+To rerun just the integration suite when Nix has cached the result, use
+`nix build -L --no-link --rebuild .#integration`.

@@ -44,13 +44,35 @@ jobs:
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
 
       - name: Evaluate both architectures
+        if: runner.arch == 'ARM64'
         run: nix flake check --all-systems --no-build --no-write-lock-file
 
-      - name: Build and test natively
+      - name: Run native ARM64 checks
+        if: runner.arch == 'ARM64'
         run: nix flake check -L --no-write-lock-file
 
-      - name: Run all integration tests in NixOS
+      - name: Run native x86-64 checks and the NixOS integration suite
         if: runner.arch == 'X64'
         run: |
           sudo setfacl -m g:nixbld:rw /dev/kvm
-          nix build -L --no-link --no-write-lock-file .#integration
+          nix build -L --no-link --no-write-lock-file .#ci
+
+      # On Linux, Blood rebuilds its standard library after patching the
+      # compiler. The unwrapped output includes both and leaves out LLVM.
+      - name: Export the compiler and its runtime dependencies
+        id: export
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        run: |
+          blood=$(nix eval --raw --no-write-lock-file .#dogrun.blood.unwrapped.outPath)
+          nix-store --query --requisites "$blood" | xargs nix-store --export > "$RUNNER_TEMP/blood.nar"
+          sha256sum "$RUNNER_TEMP/blood.nar"
+          echo "key=blood-v1-$RUNNER_ARCH-${blood##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Save Blood
+        if: steps.export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood.nar
+          key: ${{ steps.export.outputs.key }}
