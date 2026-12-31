@@ -27,7 +27,7 @@ let
         virtualisation = {
           graphics = false;
           diskImage = null;
-          cores = 2;
+          cores = 4;
           memorySize = 4096;
           qemu.forceAccel = true;
           qemu.networkingOptions = lib.mkForce [ "-nic none" ];
