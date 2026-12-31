@@ -41,7 +41,10 @@ jobs:
           tar -xf nix.tar.xz
           # Single-user Nix can fall back to an unsandboxed build on Ubuntu,
           # exposing host LLVM libraries to Blood's standard library build.
-          printf '%s\n' 'sandbox = true' 'sandbox-fallback = false' 'max-jobs = 2' > nix.conf
+          # The runner and its store are discarded together. Skip synchronous
+          # database writes and let Nix build VM dependencies on all CPUs.
+          printf '%s\n' 'sandbox = true' 'sandbox-fallback = false' \
+            'max-jobs = auto' 'fsync-metadata = false' > nix.conf
           "$archive/install" --daemon --yes --no-channel-add --nix-extra-conf-file nix.conf
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
 
