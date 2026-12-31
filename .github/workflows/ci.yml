@@ -89,7 +89,14 @@ jobs:
         if: runner.arch == 'X64'
         run: |
           sudo setfacl -m g:nixbld:rw /dev/kvm
-          nix build -L --no-link --no-write-lock-file .#ci
+          # Start fetching Clang while Nix evaluates the VM. Share the build
+          # outputs, but avoid concurrent writes to the flake evaluation cache.
+          nix build -L --no-link --no-write-lock-file --no-eval-cache .#dogrun .#smoke &
+          native=$!
+          status=0
+          nix build -L --no-link --no-write-lock-file .#ci || status=$?
+          wait "$native" || status=$?
+          exit "$status"
 
       - name: Export the compiler and its runtime dependencies
         id: export
