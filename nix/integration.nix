@@ -13,9 +13,17 @@ let
       "${nixpkgs}/nixos/modules/profiles/minimal.nix"
       ({ lib, ... }: {
         nixpkgs.hostPlatform = system;
-        system.stateVersion = "26.11";
-        boot.kernelPackages = pkgs.linuxPackages_latest;
-        boot.kernelModules = [ "dummy" ];
+        system = {
+          stateVersion = "26.11";
+          # This diskless guest boots once and never installs or switches systems.
+          disableInstallerTools = true;
+          switch.enable = false;
+        };
+        boot = {
+          loader.grub.enable = false;
+          kernelPackages = pkgs.linuxPackages_latest;
+          kernelModules = [ "dummy" ];
+        };
         virtualisation = {
           graphics = false;
           diskImage = null;

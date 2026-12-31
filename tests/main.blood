@@ -35,14 +35,24 @@ priv fn suite(args: Vec<str>)
     cache_upgrade(s)?
     npm_cache(s)?
     if args.len() == 2 {
-        bun_cache(s)?
-        uv_cache(s)?
-        jekyll(s)?
-        loader(s)?
-        cargo(s)?
-        go_cache(s)?
-        playwright(s)?
+        // Keep Playwright's files and provisioning lock independent of the other tools.
+        let ui = s.clone()
+        ui.work = "$root/ui"
+        ui.state = "${s.state}-ui"
+        workspace(ui.work)?
+        let _ = all { playwright(ui)?, toolchains(s)? }
     }
+}
+
+priv fn toolchains(s: Suite)
+        needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+        fails { Failure, std.sys.IoError } {
+    bun_cache(s)?
+    uv_cache(s)?
+    jekyll(s)?
+    loader(s)?
+    cargo(s)?
+    go_cache(s)?
 }
 
 pub fn main() -> u8 {
