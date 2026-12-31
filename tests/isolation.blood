@@ -72,12 +72,11 @@ priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio 
     std.sys.Fs.symlink(path, "${s.work}/.git")?
     let _ = expect(s, ["--", "true"], Options { code: 125 })?
     std.sys.Fs.remove("${s.work}/.git")?
-    let _ = run(s, ["--", "./fixture", "--fixture", "udp"])?
-    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries, Git symlink and UDP\n")?
+    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries and Git symlink\n")?
 }
 
 priv fn isolation(s: Suite)
-        needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Stdio }
+        needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio }
         fails { Failure, std.sys.IoError } {
     let marker = "${s.work}/.git"
     std.sys.write_text(marker, "host pointer")?
@@ -119,7 +118,15 @@ priv fn isolation(s: Suite)
         defer std.sys.Fs.close_quiet(move dir)
         let listener = std.sys.Unix.listen("/proc/self/fd/${dir.borrow().raw_fd()}/listener", 1)?
         defer std.sys.Net.close_quiet(move listener)
-        let _ = run(s, ["--", "./fixture", "--fixture", "offline", s.other.clone()])?
+        let host = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move host)
+        let port = std.sys.Net.local_port(host)?
+        let peer = start(s, ["--", "./fixture", "--fixture", "server", "peer"])?
+        defer std.sys.IoChild.abort(move peer)
+        check(ready(mut peer, 10)? == "ready\n", "private server did not start")?
+        let _ = run(s, ["--", "./fixture", "--fixture", "offline", s.other.clone(), "$port"])?
+        stop(mut peer, std.os.SIGTERM)?
+        let _ = run(s, ["--no-loopback", "--", "./fixture", "--fixture", "blocked"])?
     }
     std.sys.Fs.remove("${s.work}/listener")?
     let _ = run(s, ["--network", "--", "./fixture", "--fixture", "proxy"])?
@@ -130,5 +137,5 @@ priv fn isolation(s: Suite)
         head -1 <&8
     "#], Options { shell: r#"ulimit -Sn 32; exec "$@""# })?
     check(reply.starts_with("HTTP/1.1 403"), "proxy failed with a low descriptor limit")?
-    std.sys.Stdio.write_out("ok: arguments, exit status, persistent files, Git, environment, sockets and proxy\n")?
+    std.sys.Stdio.write_out("ok: arguments, exit status, files, Git, environment, private loopback, --no-loopback and proxy\n")?
 }

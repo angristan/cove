@@ -62,7 +62,7 @@ priv fn npm_cache(s: Suite) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     for dir in [a.clone(), b.clone()] { std.sys.write_text("$dir/package.json", manifest)? }
     let install: Vec<str> = ["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts",
         "--fetch-retries=0", "--registry=http://127.0.0.1:46251/"]
-    let online: Vec<str> = ["--packages", "nodejs,pnpm", GROUP, "npm", "--", "./fixture", "--fixture", "pnpm"]
+    let online: Vec<str> = ["--packages", "nodejs,pnpm", "--", "./fixture", "--fixture", "pnpm"]
     online.append_cloned(install)
     let _ = expect(s, online, Options { cwd: a.clone() })?
     let _ = std.sys.Fs.copy_file("$a/package-lock.json", "$b/package-lock.json")?
@@ -96,7 +96,7 @@ priv fn bun_cache(s: Suite)
     }
     let _ = expect(s, ["--packages", "bun", "--", "bun", "--version"], Options { seconds: 600 })?
     let registry = "--registry=http://127.0.0.1:46251/"
-    let install: Vec<str> = ["--packages", "bun,nodejs,pnpm", GROUP, "bun", "--", "./fixture", "--fixture",
+    let install: Vec<str> = ["--packages", "bun,nodejs,pnpm", "--", "./fixture", "--fixture",
         "bun", "bun", "install", "--ignore-scripts", registry.clone()]
     let left = Options { cwd: a.clone() }
     let right = Options { cwd: b.clone() }

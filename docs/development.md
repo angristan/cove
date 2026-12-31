@@ -57,7 +57,7 @@ nix run .#smoke -- ./result/bin/dogrun
 The [Blood test runner](../tests/main.blood) copies itself into temporary
 workspaces to check file and socket isolation from inside Dogrun. On the
 host it checks provisioning, cancellation, argument handling, exit status,
-network groups and cache reuse across projects.
+private loopback, `--no-loopback`, network groups and cache reuse across projects.
 It backdates manifests in temporary state to test GC, active tool locks
 and reprovisioning. Cache cleanup tests use the same temporary state.
 

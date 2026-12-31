@@ -10,8 +10,8 @@ choose on the command line.
 When you run `bun test` in your shell, the tests can read `~/.ssh`, inherit
 exported API tokens and reach your local database. With Dogrun, they get
 your project, a [shared cache](#caching), a temporary home and a clean
-environment. They run
-**offline by default**. Add [`--network`](#internet-access) for internet access.
+environment. They run **offline by default**, with a private `localhost`
+for test servers. Add [`--network`](#internet-access) for internet access.
 
 These examples assume your project’s dependencies are already installed,
 vendored or cached. In a fresh checkout, you may need to
@@ -93,6 +93,20 @@ Run as a regular user on Linux with [Nix](https://nixos.org/download/)
 (`nix-command` and `flakes`), unprivileged user namespaces and
 Landlock ABI 10+. Dogrun builds for x86-64 and ARM64 (experimental).
 See the [CPU requirements](docs/development.md).
+
+## Local servers
+
+Each invocation gets its own `localhost`. A test can start a server and
+connect to it. The host and other Dogrun invocations can use the same port
+independently. To [share a server](docs/recipes.md#share-a-local-server)
+across invocations, give them the same `--group` name.
+
+If you relied on the previous default, use `--no-loopback` to block TCP
+and UDP even on `localhost`:
+
+```sh
+dogrun --no-loopback --packages bun -- bun test
+```
 
 ## Internet access
 

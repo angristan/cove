@@ -92,7 +92,12 @@ concurrent launches wait for one process to finish setting up the cache.
 The command runs as `dev` in its own view of the process tree. After setting
 up the mounts, Dogrun applies [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
 rules to the workload and its descendants. They limit file writes, socket
-access and signals. By default even a connection to `127.0.0.1` is denied.
+access and signals. By default Bubblewrap creates a fresh network namespace
+with only the loopback interface. Processes in the same invocation can
+communicate over TCP and UDP. The namespace has no route to the host or
+the internet. `--no-loopback` adds Landlock restrictions that deny TCP
+and UDP even on `127.0.0.1` and `::1`. Both modes block connections to
+host Unix sockets in the workspace.
 
 `--group` lets live commands share a private network namespace. The name,
 workspace identity, state directory and group mode must match. A launcher

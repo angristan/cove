@@ -55,7 +55,7 @@ priv const WORK: u64 = ((1 << 15) - 1) - (1 << 6) - (1 << 11)
 
 // The launcher passes the policy name across exec to /run/launch.
 @derive(Copy, std.Name, std.FromName)
-priv enum Policy { Offline, Proxy, Group }
+priv enum Policy { Loopback, Blocked, Proxy }
 
 priv fn landlock(mode: Policy) needs { Linux, std.os.Libc } fails { Failure } {
     try {
@@ -63,11 +63,11 @@ priv fn landlock(mode: Policy) needs { Linux, std.os.Libc } fails { Failure } {
         if abi < 10 {
             fail Failure { message: "Landlock ABI 10 or later is required" }
         }
-        // Bubblewrap already isolated the network. Only groups get unrestricted
-        // TCP/UDP on private loopback. Downloads may connect to the relay.
+        // Bubblewrap creates a private network unless the launcher has already
+        // joined a group. Both allow loopback. Proxy jobs may only reach the relay.
         let net: u64 = match mode {
-            .Group => 0,
-            .Offline | .Proxy => 0b1111,
+            .Loopback => 0,
+            .Blocked | .Proxy => 0b1111,
         }
         let scope = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL
         let attr = Ruleset { fs: ALL_FS, net, scope }

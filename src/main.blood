@@ -128,7 +128,8 @@ priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Net
         fails { Failure, std.sys.IoError } {
     // Keep the membership lock or proxy alive until Bubblewrap exits.
     match move network {
-        .Offline => sandbox(move cmd, sync_fd, .Offline, move command)?,
+        .Loopback => sandbox(move cmd, sync_fd, .Loopback, move command)?,
+        .Blocked => sandbox(move cmd, sync_fd, .Blocked, move command)?,
         .Proxy => {
             let proxy = start_proxy(mut cmd, state)?
             defer stop_proxy(move proxy)
@@ -142,7 +143,7 @@ priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Net
             let member = join(dir, kind)?
             defer std.sys.Fs.close_quiet(move member)
             cmd.push("--share-net")
-            sandbox(move cmd, sync_fd, .Group, move command)?
+            sandbox(move cmd, sync_fd, .Loopback, move command)?
         },
     }
 }

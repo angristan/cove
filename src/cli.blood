@@ -5,7 +5,8 @@ priv struct Failure {
 }
 
 priv enum Network {
-    Offline,
+    Loopback,
+    Blocked,
     Proxy,
     Group { name: str, kind: GroupKind },
 }
@@ -47,21 +48,23 @@ priv fn maintenance(args: Vec<str>) -> Maintenance fails { Failure } {
 
 priv struct Options {
     packages: Vec<str> = []
-    network: Network = .Offline
+    network: Network = .Loopback
     cache: CacheMode = .Shared
     command: Vec<str> = []
 }
 
 priv fn usage() -> str {
     std.text.join([
-        "dogrun [--packages NAME,...] [--group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
+        "dogrun [--packages NAME,...] [--no-loopback | --group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
         "dogrun cache info           Show disk usage of the shared package cache.",
         "dogrun cache clean          Empty the shared package cache with exclusive access.",
         "dogrun gc --older-than 30d  Release inactive Nix toolchains older than the given number of days.",
         "dogrun gc --dry-run         Preview releases and last requests (default 30d; override with --older-than).",
         "",
         "Mount the current directory read-write at /workspace with a disposable HOME.",
+        "Each command gets private localhost by default, with no external network access.",
         "--packages       Select pinned nixpkgs attributes by dotted path. Host Nix may fetch or build tools even offline.",
+        "--no-loopback    Block TCP and UDP even on localhost.",
         "--group          Share private loopback with live jobs in this directory and group.",
         "--browser-group  Share a separate private group where Chromium reports online without internet.",
         "--network        Enable the HTTPS CONNECT proxy for public destinations.",
@@ -88,7 +91,6 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
     // Accept an optional run subcommand.
     let i: u64 = if !args.is_empty() && args[0] == "run" { 1 } else { 0 }
     let opt = Options {}
-    let proxy = false
     while i < args.len() {
         let flag = args[i]
         i += 1
@@ -96,7 +98,11 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
             opt.command = args.slice(i, args.len())
             break
         } else if flag == "--network" {
-            proxy = true
+            if !(opt.network is .Loopback || opt.network is .Proxy) { fail Failure { message: usage() } }
+            opt.network = .Proxy
+        } else if flag == "--no-loopback" {
+            if !(opt.network is .Loopback || opt.network is .Blocked) { fail Failure { message: usage() } }
+            opt.network = .Blocked
         } else if flag == "--cache-write" {
             if opt.cache is .Disposable { fail Failure { message: usage() } }
             opt.cache = .Exclusive
@@ -104,7 +110,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
             if opt.cache is .Exclusive { fail Failure { message: usage() } }
             opt.cache = .Disposable
         } else if (flag == "--group" || flag == "--browser-group") && i < args.len() {
-            if opt.network is .Group { .. } { fail Failure { message: usage() } }
+            if !(opt.network is .Loopback) { fail Failure { message: usage() } }
             label(args[i])?
             let kind: GroupKind = if flag == "--browser-group" { .Browser } else { .Loopback }
             opt.network = .Group { name: args[i].clone(), kind }
@@ -123,10 +129,6 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
     }
     if opt.command.is_empty() || opt.command[0].is_empty() {
         fail Failure { message: usage() }
-    }
-    if proxy {
-        if opt.network is .Group { .. } { fail Failure { message: usage() } }
-        opt.network = .Proxy
     }
     opt
 }

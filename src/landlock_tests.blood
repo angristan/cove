@@ -7,11 +7,11 @@ test "Linux Landlock rule layouts" {
 }
 
 test "the guest accepts only the launcher's network policies" {
-    assert Policy.Offline.name() == "offline"
+    assert Policy.Loopback.name() == "loopback"
+    assert Policy.Blocked.name() == "blocked"
     assert Policy.Proxy.name() == "proxy"
-    assert Policy.Group.name() == "group"
-    assert Policy.from_name("offline") is .Some(.Offline)
+    assert Policy.from_name("loopback") is .Some(.Loopback)
+    assert Policy.from_name("blocked") is .Some(.Blocked)
     assert Policy.from_name("proxy") is .Some(.Proxy)
-    assert Policy.from_name("group") is .Some(.Group)
     assert Policy.from_name("unknown").is_none()
 }

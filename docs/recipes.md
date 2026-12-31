@@ -268,6 +268,20 @@ dogrun --cache-write --packages nodejs -- npm cache clean --force
 
 For a single cold build, use `--no-cache` to leave saved data intact.
 
+## Test a local server
+
+If the test suite starts its own server, use the default network. The
+server and client can use `localhost` for the lifetime of the command.
+Concurrent runs can bind the same port.
+
+```sh
+dogrun --packages bun -- bun test
+```
+
+To check that a suite works with TCP and UDP blocked, add `--no-loopback`.
+Choose at most one of `--no-loopback`, `--group`, `--browser-group` and
+`--network`. The proxy mode reserves TCP connections for the HTTPS relay.
+
 ## Share a local server
 
 Use `--group demo` to give two commands a private `localhost`. Open two
@@ -320,4 +334,4 @@ independent networks, even with the same name.
 | Invalid `DOGRUN_PROVISION_TIMEOUT` | Set a positive whole number of seconds on the host, without a suffix, or unset the variable to restore the default. |
 | Provisioning timed out | Check for a busy queue or a slow Nix build. [Adjust the timeout](#allow-more-time-to-provision-tools) on the host if needed. |
 | `403` during CONNECT | Check the [proxy requirements](#downloads), including DNS, the host route and connectivity to port 443. |
-| A client cannot reach a server | Match the directory, state, group flag and name. The host browser cannot reach a private group directly. |
+| A client cannot reach a server | For one invocation, omit `--no-loopback` and `--network`. For separate invocations, match the directory, state, group flag and name. The host browser cannot reach a private group directly. |

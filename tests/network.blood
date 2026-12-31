@@ -17,18 +17,26 @@ priv fn descriptors(dev: str, ino: str) needs { std.sys.Fs, std.os.Libc }
     }
 }
 
-priv fn udp() needs { std.os.Libc } fails { Failure, std.os.Errno } {
+priv fn datagram(addr: std.sys.SocketAddr) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = if addr.is_v6() { std.os.socket_of_v6(std.os.SOCK_DGRAM)? } else { std.os.socket_of(std.os.SOCK_DGRAM)? }
+    std.os.from_raw(fd)
+}
+
+priv fn blocked(addr: std.sys.SocketAddr) needs { std.os.Libc } fails { Failure, std.os.Errno } {
+    denied("TCP connect to $addr", std.os.EACCES, try connect(addr))?
+    denied("TCP listen", std.os.EACCES, try std.os.tcp_listen_with(addr, std.sys.ListenOptions {}))?
     // Keep the unbound socket open so the second denial is independent of bind.
-    let fd = std.os.from_raw(std.os.socket_of(std.os.SOCK_DGRAM)?)
+    let fd = datagram(addr)?
     defer std.os.close_quiet(move fd)
-    let bound = try std.os.bind(fd, std.sys.SocketAddr.unspecified(0))
+    let any = if addr.is_v6() { std.sys.SocketAddr.unspecified_v6(0) } else { std.sys.SocketAddr.unspecified(0) }
+    let bound = try std.os.bind(fd, any)
     check(bound is .Err(e) && e.code == std.os.EACCES, "expected EACCES from UDP bind")?
-    let sent = try std.os.send_to(fd, std.sys.SocketAddr.localhost(GROUP_PORT), "data")
+    let sent = try std.os.send_to(fd, addr, "data")
     check(sent is .Err(e) && e.code == std.os.EACCES, "expected EACCES from UDP send")?
 }
 
 // /proc/net/dev includes interfaces that have no addresses.
-priv fn interfaces(expected: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn disconnected(expected: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     let names: Vec<str> = []
     let lines = text("/proc/net/dev")?.lines()
     for i in 2..lines.len() {
@@ -36,16 +44,16 @@ priv fn interfaces(expected: Vec<str>) needs { std.sys.Fs } fails { Failure, std
     }
     names.sort()
     check(names == expected, "unexpected interfaces: $names")?
-}
-
-priv fn browser() needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    interfaces(["dogrun0", "lo"])?
     check(text("/proc/net/route")?.trim().lines().len() == 1, "unexpected IPv4 route")?
     for line in text("/proc/net/ipv6_route")?.lines() {
         let fields = std.text.split_whitespace(line)
         check(fields.len() >= 3 && (fields[1] != "00" || fields[fields.len() - 1] == "lo"),
             "unexpected IPv6 route: $line")?
     }
+}
+
+priv fn browser() needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    disconnected(["dogrun0", "lo"])?
     let caps: u64 = 0
     for line in text("/proc/self/status")?.lines() {
         if !line.starts_with("Cap") { continue }
@@ -57,30 +65,59 @@ priv fn browser() needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     check(caps > 0, "missing process capabilities")?
 }
 
-priv fn connect(port: u16) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
-    std.os.tcp_connect_addr(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
+priv fn connect(addr: std.sys.SocketAddr) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.tcp_connect_addr(addr, .Some(std.os.Timespec { sec: 3, nsec: 0 }))?
 }
 
-priv fn denied(kind: str, move result: Result<std.os.Fd, std.os.Errno>) needs { std.os.Libc } fails { Failure } {
+priv fn denied(kind: str, expected: i32, move result: Result<std.os.Fd, std.os.Errno>)
+        needs { std.os.Libc } fails { Failure } {
     match move result {
         .Ok(fd) => {
             std.os.close_quiet(move fd)
-            fail Failure { message: "unexpected $kind connection" }
+            fail Failure { message: "unexpected success: $kind" }
         }
-        .Err(e) => check(e.code == std.os.EACCES, "expected EACCES from $kind connect, got ${e.name()}")?
+        .Err(e) => {
+            let want = std.os.Errno { code: expected }
+            check(e.code == expected, "expected ${want.name()} from $kind, got ${e.name()}")?
+        }
     }
 }
 
-priv fn offline(other: str) needs { std.sys.Fs, std.os.Libc } fails { Failure, std.sys.IoError } {
+priv fn offline(other: str, host: str) needs { std.sys.Fs, std.os.Libc, std.sys.Clock }
+        fails { Failure, std.sys.IoError, std.os.Errno } {
     check(!std.sys.Fs.exists(other)?, "host path visible: $other")?
-    interfaces(["lo"])?
-    let loopback = for line in text("/proc/net/if_inet6")?.lines() {
-        let fields = std.text.split_whitespace(line)
-        if fields.len() >= 3 && fields[1] == "01" && fields[fields.len() - 1] == "lo" { break true }
-    } else { false }
-    check(loopback, "missing IPv6 loopback")?
-    denied("TCP", try connect(GROUP_PORT))?
-    denied("Unix", try std.os.unix_connect("listener"))?
+    disconnected(["lo"])?
+    denied("Unix connect", std.os.EACCES, try std.os.unix_connect("listener"))?
+    let port = std.num.parse_u16(host) catch { _ => fail Failure { message: "invalid host port: $host" } }
+    denied("host connect", std.os.ECONNREFUSED, try connect(std.sys.SocketAddr.localhost(port)))?
+    // The other invocation is still listening on this same IPv4 address.
+    let addr = std.sys.SocketAddr.localhost(GROUP_PORT)
+    denied("peer connect", std.os.ECONNREFUSED, try connect(addr))?
+    loopback(addr)?
+    loopback(std.sys.SocketAddr.localhost_v6(GROUP_PORT))?
+}
+
+priv fn loopback(addr: std.sys.SocketAddr) needs { std.os.Libc, std.sys.Clock } fails { Failure, std.os.Errno } {
+    let listener = std.os.tcp_listen_with(addr, std.sys.ListenOptions {})?
+    defer std.os.close_quiet(move listener)
+    let client = connect(addr)?
+    defer std.os.close_quiet(move client)
+    {
+        let server = std.os.accept(listener)?
+        defer std.os.close_quiet(move server)
+        std.os.send_all(server, "local")?
+    }
+    check(reply(client, std.sys.Clock.now() + 3 * SECOND)? == "local", "missing loopback TCP reply")?
+
+    let udp = datagram(addr)?
+    defer std.os.close_quiet(move udp)
+    std.os.bind(udp, addr)?
+    let _ = std.os.send_to(udp, addr, "local")?
+    let poll = std.os.poll_batch_fd(udp.borrow(), std.os.POLLIN)
+    check(std.os.Libc.poll(mut poll, std.ffi.CNfds.from_u64(1), 3000)? > 0, "loopback UDP timed out")?
+    let data = std.bytes.Bytes.new()
+    let _ = std.os.recv_from_into(udp, mut data, 32)?
+    check((data.to_str() ?? "") == "local", "missing loopback UDP payload")?
 }
 
 priv fn reply(fd: std.os.Fd, deadline: u64) -> str needs { std.os.Libc, std.sys.Clock } fails { Failure, std.os.Errno } {
@@ -98,7 +135,7 @@ priv fn reply(fd: std.os.Fd, deadline: u64) -> str needs { std.os.Libc, std.sys.
 }
 
 priv fn proxy_request(request: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
-    let fd = connect(3128)?
+    let fd = connect(std.sys.SocketAddr.localhost(3128))?
     errdefer std.os.close_quiet(move fd)
     std.os.send_all(fd, request)?
     move fd
@@ -140,7 +177,7 @@ priv fn serve_group(value: str) needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 priv fn read_group() needs { std.os.Libc, std.sys.Clock } fails { Failure, std.os.Errno } {
-    let fd = connect(GROUP_PORT) catch {
+    let fd = connect(std.sys.SocketAddr.localhost(GROUP_PORT)) catch {
         std.os.Errno { code } if code == std.os.ECONNREFUSED => { std.os.print("isolated\n")?; return }
         e => fail e
     }
@@ -153,8 +190,12 @@ priv fn network(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc }
     try {
         match args[0] {
             "descriptors" if args.len() == 3 => descriptors(args[1], args[2])?
-            "udp" => udp()?
-            "offline" if args.len() == 2 => offline(args[1])?
+            "blocked" => {
+                denied("Unix connect", std.os.EACCES, try std.os.unix_connect("listener"))?
+                blocked(std.sys.SocketAddr.localhost(GROUP_PORT))?
+                blocked(std.sys.SocketAddr.localhost_v6(GROUP_PORT))?
+            }
+            "offline" if args.len() == 3 => offline(args[1], args[2])?
             "proxy" => proxy()?
             "browser" => browser()?
             "server" if args.len() == 2 => serve_group(args[1])?

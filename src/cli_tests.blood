@@ -79,13 +79,13 @@ test "group kind and cache mode are independent" {
     let browser = parse(["--cache-write", "--browser-group", "app", "--", "true"])?
     assert browser.network is .Group { name, kind: .Browser } && name == "app"
     assert browser.cache is .Exclusive
-    assert parse(["--", "true"])?.network is .Offline
+    assert parse(["--", "true"])?.network is .Loopback
 }
 
 test "cache flags allow repeats independently of network access" {
     let exclusive = parse(["--cache-write", "--cache-write", "--", "true"])?
     assert exclusive.cache is .Exclusive
-    assert exclusive.network is .Offline
+    assert exclusive.network is .Loopback
     let disposable = parse(["--no-cache", "--network", "--no-cache", "--", "true"])?
     assert disposable.cache is .Disposable
     assert disposable.network is .Proxy
@@ -98,9 +98,14 @@ test "reject conflicting cache flags in either order" {
 
 test "network flags preserve repeat and conflict behavior in either order" {
     assert parse(["--network", "--network", "--", "true"])?.network is .Proxy
+    assert parse(["--no-loopback", "--no-loopback", "--", "true"])?.network is .Blocked
+    assert (try parse(["--no-loopback", "--network", "--", "true"])).is_err()
+    assert (try parse(["--network", "--no-loopback", "--", "true"])).is_err()
     for flag in ["--group", "--browser-group"] {
-        assert (try parse(["--network", flag.clone(), "app", "--", "true"])).is_err()
-        assert (try parse([flag.clone(), "app", "--network", "--", "true"])).is_err()
+        for mode in ["--network", "--no-loopback"] {
+            assert (try parse([mode.clone(), flag.clone(), "app", "--", "true"])).is_err()
+            assert (try parse([flag.clone(), "app", mode.clone(), "--", "true"])).is_err()
+        }
         assert (try parse([flag.clone(), "app", "--browser-group", "other", "--", "true"])).is_err()
     }
 }
