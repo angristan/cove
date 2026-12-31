@@ -25,8 +25,8 @@ priv fn store_name(name: str) -> bool {
 }
 
 priv fn store_target(path: str) -> bool {
-    let name = std.path.file_name(path) catch { NotFound {} => return false }
-    store_name(name) && path == "/nix/store/$name"
+    let prefix = "/nix/store/"
+    path.starts_with(prefix) && store_name(path[prefix.len()..])
 }
 
 priv fn collect_tool(dir: str, now: i64, age: i64, dry_run: bool, mut preview: str) -> bool

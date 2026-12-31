@@ -8,6 +8,15 @@ test "provisioning timeout is a finite positive duration" {
     }
 }
 
+test "a store target is exactly one name under the literal store prefix" {
+    let name = "0123456789abcdfghijklmnpqrsvwxyz-tool"
+    assert store_target("/nix/store/$name")
+    for path in ["", "/nix/store/", "/nix/store//$name", "/nix/store/../store/$name",
+                 "/nix/store/$name/", "/nix/store/$name/bin", "/other/store/$name"] {
+        assert !store_target(path)
+    }
+}
+
 test "a manifest needs the binary output in its closure" {
     let root = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-tool"
     let lib = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-lib"
