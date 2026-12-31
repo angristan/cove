@@ -9,10 +9,17 @@ permissions: {}
 
 jobs:
   check:
+    name: check (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-24.04
+            nix-sha256: b12ab64a291e41846b9da37b7f56eafa7683deaa267bafb2ed43440ab2f45f13
+            blood-sha256: 6423fccc021530da1c9662cc6fe10df0895c2b629ab3b7c19b53ae938ab53785
+          - runner: ubuntu-24.04-arm
+            nix-sha256: 1f177b572baadf8c09750028f047fe943a3615a34f3e4a43927367a1e0120801
+            blood-sha256: 544a5022a41ea35eb500fe94286579a2296f76a039540a6c33293acd507f1606
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -28,20 +35,47 @@ jobs:
       - name: Install Nix
         working-directory: ${{ runner.temp }}
         run: |
-          case "$(uname -m)" in
-            x86_64) sha=b12ab64a291e41846b9da37b7f56eafa7683deaa267bafb2ed43440ab2f45f13 ;;
-            aarch64) sha=1f177b572baadf8c09750028f047fe943a3615a34f3e4a43927367a1e0120801 ;;
-            *) exit 1 ;;
-          esac
           archive="nix-2.35.6-$(uname -m)-linux"
           curl -fsSL --retry 3 "https://releases.nixos.org/nix/nix-2.35.6/$archive.tar.xz" -o nix.tar.xz
-          echo "$sha  nix.tar.xz" | sha256sum --check
+          echo "${{ matrix.nix-sha256 }}  nix.tar.xz" | sha256sum --check
           tar -xf nix.tar.xz
           # Single-user Nix can fall back to an unsandboxed build on Ubuntu,
           # exposing host LLVM libraries to Blood's standard library build.
           printf '%s\n' 'sandbox = true' 'sandbox-fallback = false' 'max-jobs = 2' > nix.conf
           "$archive/install" --daemon --yes --no-channel-add --nix-extra-conf-file nix.conf
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+
+      # On Linux, Blood rebuilds its standard library after patching the
+      # compiler. The unwrapped output includes both and leaves out LLVM.
+      - name: Identify the native Blood compiler
+        id: blood
+        run: |
+          blood=$(nix eval --raw --no-write-lock-file .#dogrun.blood.unwrapped.outPath)
+          echo "path=$blood" >> "$GITHUB_OUTPUT"
+          echo "key=blood-v1-$RUNNER_ARCH-${blood##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Blood
+        id: cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood.nar
+          key: ${{ steps.blood.outputs.key }}
+
+      - name: Verify and import the compiler
+        if: steps.cache.outputs.cache-hit == 'true'
+        working-directory: ${{ runner.temp }}
+        continue-on-error: true
+        run: |
+          # The store path identifies the recipe. Check the archive bytes
+          # against the digest from a successful main build before import.
+          if echo "${{ matrix.blood-sha256 }}  blood.nar" | sha256sum --check; then
+            # Only the import needs root. The runner can read its own archive.
+            # shellcheck disable=SC2024
+            sudo /nix/var/nix/profiles/default/bin/nix-store --import < blood.nar
+          else
+            echo "::warning::Ignoring unverified Blood archive; Nix will rebuild it"
+          fi
 
       - name: Evaluate both architectures
         if: runner.arch == 'ARM64'
@@ -57,22 +91,21 @@ jobs:
           sudo setfacl -m g:nixbld:rw /dev/kvm
           nix build -L --no-link --no-write-lock-file .#ci
 
-      # On Linux, Blood rebuilds its standard library after patching the
-      # compiler. The unwrapped output includes both and leaves out LLVM.
       - name: Export the compiler and its runtime dependencies
         id: export
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         continue-on-error: true
+        env:
+          BLOOD: ${{ steps.blood.outputs.path }}
         shell: bash
         run: |
-          blood=$(nix eval --raw --no-write-lock-file .#dogrun.blood.unwrapped.outPath)
-          nix-store --query --requisites "$blood" | xargs nix-store --export > "$RUNNER_TEMP/blood.nar"
+          nix-store --query --requisites "$BLOOD" | xargs nix-store --export > "$RUNNER_TEMP/blood.nar"
           sha256sum "$RUNNER_TEMP/blood.nar"
-          echo "key=blood-v1-$RUNNER_ARCH-${blood##*/}" >> "$GITHUB_OUTPUT"
 
       - name: Save Blood
         if: steps.export.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/blood.nar
-          key: ${{ steps.export.outputs.key }}
+          key: ${{ steps.blood.outputs.key }}

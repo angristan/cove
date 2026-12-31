@@ -95,3 +95,13 @@ nix build -L --no-link .#ci
 
 To rerun just the integration suite when Nix has cached the result, use
 `nix build -L --no-link --rebuild .#integration`.
+
+GitHub Actions caches the patched Blood compiler and its standard library
+separately for each architecture. Every job checks the archive’s SHA-256
+before importing it. A missing or mismatched archive triggers a normal build.
+
+When a toolchain or Nixpkgs update changes the compiler’s store path, the
+first successful push to `main` exports fresh archives. Copy each runner’s
+`blood.nar` checksum from the export step into its `blood-sha256` entry in
+the workflow. Only use checksums from a trusted `main` build. To replace a
+corrupt cache entry, bump the `blood-v1` prefix in the cache key.
