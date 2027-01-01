@@ -1,8 +1,8 @@
 # Build and test Dogrun
 
-Use a regular account on Linux. On x86-64, [Blood 0.0.28](https://github.com/anomalyco/blood/tree/v0.0.28#readme)
+Use a regular account on Linux. On x86-64, [Blood 0.0.30](https://github.com/anomalyco/blood/tree/v0.0.30#readme)
 requires an x86-64-v3 CPU. On ARM64, the compiler runs on any 64-bit Arm CPU,
-but [the programs it builds](https://github.com/grisetio/blood-nix/tree/f4be4e1a9e4cd33d650528ee950029fcf42f47b3#platforms)
+but [the programs it builds](https://github.com/grisetio/blood-nix/tree/82264fca885bc695f2dcfacbdfcfebef2db07d31#platforms)
 require Armv8.2 with dot product. ARM64 support is experimental.
 
 Enable `nix-command` and `flakes` in Nix. To run the integration suite,
@@ -95,6 +95,12 @@ nix build -L --no-link .#ci
 
 To rerun just the integration suite when Nix has cached the result, use
 `nix build -L --no-link --rebuild .#integration`.
+
+With the pinned Nixpkgs on ARM64 Linux, Nix checks the patched compiler
+before rebuilding the standard library. CI checks the installed binaries
+again, including cache hits. When updating Blood or Nixpkgs, review the
+patched binaries and refresh [both hashes](../nix/blood-arm64.sha256).
+The loader path is part of each binary.
 
 GitHub Actions caches the patched Blood compiler and its standard library
 separately for each architecture. Every job checks the archive’s SHA-256

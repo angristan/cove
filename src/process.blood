@@ -1,6 +1,6 @@
 namespace dogrun
 
-priv fn pipe() -> (std.os.Fd, std.os.Fd) needs { std.sys.ProcSys } fails { Failure } {
+priv fn pipe() -> (std.os.Fd, std.os.Fd) needs { std.os.Libc, std.sys.ProcSys } fails { Failure } {
     let pair = std.sys.PipePair { read: -1, write: -1 }
     let _rc = std.sys.ProcSys.pipe2(mut pair, std.os.O_CLOEXEC) catch {
         e => fail Failure { message: "pipe2 (errno ${e.code})" }

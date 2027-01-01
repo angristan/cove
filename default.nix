@@ -11,9 +11,12 @@ let
   inherit (import ./nix/runtime.nix { inherit nixpkgs system; }) pkgs runtime;
   name = if smoke then "dogrun-smoke" else "dogrun";
   sources = if smoke then ./tests else ./src;
+  locked = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked;
+  # A caller's own Nixpkgs can embed a different loader path in the compiler.
+  verifyArm = system == "aarch64-linux" && (nixpkgs.rev or null) == locked.rev;
   bloodNix = builtins.fetchTarball {
-    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/f4be4e1a9e4cd33d650528ee950029fcf42f47b3";
-    sha256 = "sha256-9czbcoJ07fh3nOBcK2E16pr87hH6tRq2kDvuRuf8ji4=";
+    url = "https://codeload.github.com/grisetio/blood-nix/tar.gz/82264fca885bc695f2dcfacbdfcfebef2db07d31";
+    sha256 = "sha256-jQdJH9CNrc8GHK0+EyHDFTrs3yAYjMIsMegnKlPcOo0=";
   };
   blood = (import bloodNix { inherit pkgs; }).blood.override {
     callPackage =
@@ -22,15 +25,30 @@ let
         package = pkgs.callPackage path args;
       in
       if baseNameOf path == "unwrapped.nix" then
-        package.overrideAttrs {
-          BLOOD_OFFLINE = "1";
-          preInstall = "export BLOOD_JOBS=$NIX_BUILD_CORES";
-        }
+        package.overrideAttrs (
+          old:
+          {
+            BLOOD_OFFLINE = "1";
+            preInstall = "export BLOOD_JOBS=$NIX_BUILD_CORES";
+          }
+          // pkgs.lib.optionalAttrs verifyArm {
+            # Verify the patched compiler before it rebuilds the standard library.
+            installPhase =
+              let
+                patch = ''autoPatchelf "$libexec/blood" "$libexec/blood-dev"'';
+              in
+              assert pkgs.lib.hasInfix patch old.installPhase;
+              pkgs.lib.replaceString patch ''
+                ${patch}
+                (cd "$libexec" && sha256sum --check --strict ${./nix/blood-arm64.sha256})
+              '' old.installPhase;
+          }
+        )
       else
         package;
   };
 in
-assert blood.version == "0.0.28";
+assert blood.version == "0.0.30";
 assert builtins.elem system [
   "x86_64-linux"
   "aarch64-linux"

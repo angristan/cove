@@ -80,6 +80,22 @@ jobs:
             echo "::warning::Ignoring unverified Blood archive; Nix will rebuild it"
           fi
 
+      - name: Verify the ARM64 compiler and runtime
+        if: runner.arch == 'ARM64'
+        env:
+          NIX_REMOTE: daemon
+        shell: bash
+        run: |
+          sealed=$(nix-build --no-out-link --option allow-import-from-derivation false default.nix -A blood.unwrapped)
+          nix-store --query --requisites "$sealed"
+          cd "$sealed/libexec/blood"
+          sha256sum --check --strict "$GITHUB_WORKSPACE/nix/blood-arm64.sha256"
+          nix --extra-experimental-features nix-command hash path std-store
+          mapfile -t libs < <(find std-store -name '*.so')
+          test "${#libs[@]}" -eq 1
+          readelf -hdW "${libs[0]}" | tee "$RUNNER_TEMP/runtime.elf"
+          grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/runtime.elf"
+
       - name: Evaluate both architectures
         if: runner.arch == 'ARM64'
         run: nix flake check --all-systems --no-build --no-write-lock-file

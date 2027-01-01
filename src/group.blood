@@ -38,7 +38,7 @@ priv struct IfReq {
     padding: [u8; 22] = [0; 22]
 }
 
-priv fn loopback() needs { Linux, std.sys.Fs } fails { std.os.Errno } {
+priv fn loopback() needs { Linux, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let socket = std.os.from_raw(Linux.socket(std.os.AF_INET, std.os.SOCK_DGRAM | std.os.SOCK_CLOEXEC, 0)?)
     defer std.sys.Fs.close_quiet(move socket)
     let fd = socket.borrow().raw_fd()
@@ -89,7 +89,7 @@ priv fn ip(move args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure
 }
 
 priv fn create_group(kind: GroupKind)
-        needs { Linux, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.os.Libc, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
     let uid = Linux.uid()
     let gid = Linux.getgid()
@@ -109,7 +109,7 @@ priv fn create_group(kind: GroupKind)
 }
 
 priv fn enter_group(fd: i32, kind: GroupKind)
-        needs { Linux, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.os.Libc, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
     loop {
         let pid = member(fd)?
@@ -135,7 +135,7 @@ priv fn enter_group(fd: i32, kind: GroupKind)
 }
 
 priv fn register_group(file: std.os.Fd, kind: GroupKind)
-        needs { Linux, std.sys.Fs, std.sys.ProcSys }
+        needs { Linux, std.os.Libc, std.sys.Fs, std.sys.ProcSys }
         fails { std.os.Errno, std.sys.IoError, Failure } {
     std.sys.Fs.lock(file, .Exclusive)?
     let net = std.path.OsPath.from_str("/proc/self/ns/net")
@@ -155,7 +155,7 @@ priv fn register_group(file: std.os.Fd, kind: GroupKind)
 
 // The POSIX read lock identifies a live member until the launcher closes
 // the descriptor or exits, even when it is killed.
-priv fn join(dir: str, kind: GroupKind) -> std.os.Fd needs { Linux, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
+priv fn join(dir: str, kind: GroupKind) -> std.os.Fd needs { Linux, std.os.Libc, std.sys.Fs, std.sys.ProcSys } fails { Failure } {
     try {
         let file = std.sys.Fs.open(std.path.join(dir, "members"), .ReadWriteCreate)?
         errdefer std.sys.Fs.close_quiet(move file)

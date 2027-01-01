@@ -119,7 +119,7 @@ priv fn stop_workers(move workers: Vec<Worker>) needs { std.sys.ProcSys, std.os.
     }
 }
 
-priv fn worker(client: std.os.Fd) -> Worker needs { Linux, std.sys.ProcSys } fails { Failure } {
+priv fn worker(client: std.os.Fd) -> Worker needs { Linux, std.os.Libc, std.sys.ProcSys } fails { Failure } {
     let pid = spawn(Child {
         args: child_args(["/proc/self/exe", "__connect", "${Linux.pid()}"])?,
         input: client.borrow().raw_fd(), output: -1,
