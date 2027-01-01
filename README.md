@@ -34,8 +34,8 @@ keep it. If they delete a file, it stays deleted. Use a checkout without
 secrets: Dogrun hides the top-level `.git` entry, but `.env` is still visible.
 
 For a one-off command, [`--scratch`](docs/recipes.md#process-a-single-file)
-starts with an empty workspace and cache. The command can read standard
-input without seeing the rest of the directory:
+starts with an empty workspace and cache on the [state filesystem](docs/recipes.md#choose-a-state-directory).
+The command can read standard input without seeing the rest of the directory:
 
 ```sh
 dogrun --scratch -- sha256sum < archive.tar
@@ -153,7 +153,7 @@ for projects you trust differently.
 
 Commands can run concurrently. Tools must coordinate their own writes. Use
 `--cache-write` for exclusive access during maintenance or `--no-cache`
-for an empty, temporary cache. Neither flag affects project files or Nix tools.
+for an empty, temporary 1 GiB cache. Neither flag affects project files or Nix tools.
 
 ```sh
 dogrun cache info           # Show package cache size and location

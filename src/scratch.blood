@@ -1,0 +1,44 @@
+namespace dogrun
+
+priv fn mount_scratch(mut cmd: Vec<str>, state: str) -> Helper
+        needs { Linux, std.os.Libc, std.sys.ProcSys } fails { Failure } {
+    let helper = start_helper(state, "__scratch")?
+    errdefer { let _ = try stop_helper(move helper) }
+    if !helper.path.starts_with("scratch-") || helper.path.contains("/") {
+        fail Failure { message: "scratch storage did not start" }
+    }
+    let dir = "$state/${helper.path}"
+    cmd.append_move(["--bind", "$dir/workspace", "/workspace", "--chdir", "/workspace",
+        "--bind", "$dir/cache", "/cache"])
+    helper
+}
+
+priv fn remove_scratch(dir: str) needs { Linux, std.sys.Fs, std.sys.ProcSys } fails { Failure, std.sys.IoError } {
+    check_mounts(dir)?
+    // Handle read-only and unsearchable directories left by the workload.
+    if (try std.sys.Fs.remove_tree(dir)).is_err() {
+        clear_directory(dir, -1)?
+        std.sys.Fs.remove(dir)?
+    }
+}
+
+// Only this process creates and removes the private parent. Its two
+// children are mounted separately; the parent stays outside the sandbox.
+priv fn serve_scratch()
+        needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys }
+        fails { Failure, std.sys.IoError } {
+    for signal in [std.os.SIGHUP, std.os.SIGTERM, std.os.SIGINT, std.os.SIGPIPE] {
+        let _old = std.sys.ProcSys.signal(signal, std.os.SIG_IGN)
+    }
+    private_dir(".")?
+    let name = "scratch-${Linux.pid()}-${std.sys.Clock.now()}"
+    let dir = std.path.join(std.sys.Fs.resolve(".")?, name)
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    defer remove_scratch(dir)?
+    std.sys.Fs.create_dir_mode("$dir/workspace", 0o700)?
+    std.sys.Fs.create_dir_mode("$dir/cache", 0o700)?
+    std.sys.Stdio.write_out("$name\n")?
+    // The launcher and Bubblewrap's PID 1 both keep the pipe open.
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? != 0 { buf.clear() }
+}

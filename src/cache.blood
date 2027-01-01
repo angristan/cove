@@ -1,9 +1,9 @@
 namespace dogrun
 
 // Keep the lock in the helper too, including if Dogrun is killed mid-clean.
-priv fn cache_helper(lock: std.os.Fd, move args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure } {
-    let pid = spawn(Child { args: child_args(move args)?, input: -1, cwd: "/", sync_fd: lock.borrow().raw_fd() })?
-    if wait(pid)? != 0 { fail Failure { message: "cache maintenance failed" } }
+priv fn storage_command(sync_fd: i32, move args: Vec<str>) needs { Linux, std.sys.ProcSys } fails { Failure } {
+    let pid = spawn(Child { args: child_args(move args)?, input: -1, cwd: "/", sync_fd })?
+    if wait(pid)? != 0 { fail Failure { message: "storage maintenance failed" } }
 }
 
 priv fn manage_cache(state: str, clean: bool)
@@ -26,18 +26,23 @@ priv fn manage_cache(state: str, clean: bool)
     check_mounts(cache)?
     let bin = config("COREUTILS")
     if !clean {
-        cache_helper(lock, ["$bin/du", "-shx", "--", cache])?
+        storage_command(lock.borrow().raw_fd(), ["$bin/du", "-shx", "--", cache])?
         return
     }
+    clear_directory(cache, lock.borrow().raw_fd())?
+    std.sys.Stdio.write_out("Cleared $cache\n")?
+}
+
+priv fn clear_directory(dir: str, sync_fd: i32) needs { Linux, std.sys.ProcSys } fails { Failure } {
     // Only directories need write permission. Files may be hard-linked
     // into a workspace. Fix unsearchable directories before descending
     // into them, batching the common read-only case. Never follow links.
     let find = config("FIND")
-    cache_helper(lock, [find.clone(), cache.clone(), "-xdev", "-type", "d", "!", "-perm", "-0700", "(",
+    let bin = config("COREUTILS")
+    storage_command(sync_fd, [find.clone(), dir.clone(), "-xdev", "-type", "d", "!", "-perm", "-0700", "(",
         "!", "-perm", "-0500", "-exec", "$bin/chmod", "-h", "u+rwx", "--", "{}", ";",
         "-o", "-exec", "$bin/chmod", "-h", "u+rwx", "--", "{}", "+", ")"])?
-    cache_helper(lock, [find, cache.clone(), "-xdev", "-mindepth", "1", "-delete"])?
-    std.sys.Stdio.write_out("Cleared $cache\n")?
+    storage_command(sync_fd, [find, dir.clone(), "-xdev", "-mindepth", "1", "-delete"])?
 }
 
 priv fn mount_cache(mut cmd: Vec<str>, state: str, cargo: bool, mode: CacheMode) -> std.os.Fd

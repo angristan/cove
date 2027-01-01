@@ -63,11 +63,7 @@ priv fn state_dir(mode: Option<Workspace>) -> str needs { Linux, std.os.Libc, st
     resolved
 }
 
-priv fn mount_workspace(mut cmd: Vec<str>, mode: Workspace) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
-    if mode is .Scratch {
-        cmd.append_move(["--tmpfs", "/workspace", "--chdir", "/workspace"])
-        return
-    }
+priv fn mount_project(mut cmd: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
     cmd.append_move(["--bind", ".", "/workspace", "--chdir", "/workspace"])
     if std.sys.Fs.exists(".git")? {
         match std.sys.Fs.stat(".git")?.kind {
@@ -94,6 +90,10 @@ priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
     setting(mut cmd, "GOMODCACHE", "/cache/go")
 }
 
+priv fn tmpfs(mut cmd: Vec<str>, path: str, mib: u64) {
+    cmd.append_move(["--size", "${mib * 1024 * 1024}", "--tmpfs", path.clone()])
+}
+
 priv fn run(move opt: Options, move exe: str) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio }
         fails { Failure, std.sys.IoError } {
@@ -103,12 +103,15 @@ priv fn run(move opt: Options, move exe: str) -> u8
         config("BWRAP"), "--unshare-all", "--unshare-user", "--disable-userns",
         "--uid", "1000", "--gid", "1000", "--hostname", "sandbox",
         "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv",
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home",
-        "--dir", "/home/dev", "--symlink", config("BASH_BIN"), "/bin/bash",
+        "--proc", "/proc", "--dev", "/dev", "--symlink", config("BASH_BIN"), "/bin/bash",
         "--symlink", "bash", "/bin/sh", "--symlink", config("ENV_BIN"), "/usr/bin/env",
         "--symlink", config("LOADER"), config("INTERPRETER"),
         "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
+    tmpfs(mut cmd, "/dev/shm", 256)
+    tmpfs(mut cmd, "/tmp", 1024)
+    tmpfs(mut cmd, "/home", 512)
+    cmd.append_move(["--dir", "/home/dev"])
     if gpu is .Nvidia { mount_nvidia(mut cmd)? }
     let locks = Vec.new_linear<std.os.Fd>()
     defer release_tools(move locks)
@@ -118,10 +121,15 @@ priv fn run(move opt: Options, move exe: str) -> u8
     if cargo {
         cmd.append_move(["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
     }
-    mount_workspace(mut cmd, workspace)?
     environment(mut cmd)
+    if workspace is .Scratch {
+        let scratch = mount_scratch(mut cmd, state)?
+        defer stop_helper(move scratch)?
+        return dispatch(move cmd, state, scratch.writer.borrow().raw_fd(), move network, gpu, move command)?
+    }
+    mount_project(mut cmd)?
     if cache is .Disposable {
-        cmd.append_move(["--tmpfs", "/cache"])
+        tmpfs(mut cmd, "/cache", 1024)
         return dispatch(move cmd, state, -1, move network, gpu, move command)?
     }
     let lock = mount_cache(mut cmd, state, cargo, cache)?
@@ -138,7 +146,7 @@ priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Net
         .Blocked => sandbox(move cmd, sync_fd, gpu, .Blocked, move command)?,
         .Proxy => {
             let proxy = start_proxy(mut cmd, state)?
-            defer stop_proxy(move proxy)
+            defer { let _ = try stop_helper(move proxy) }
             sandbox(move cmd, sync_fd, gpu, .Proxy, move command)?
         },
         .Group { name, kind } => {
@@ -178,6 +186,7 @@ priv fn launch() -> u8
         return 125
     }
     prepare()?
+    if args[0] == "__scratch" { serve_scratch()?; return 0 }
     if args[0] == "__proxy" { serve_proxy()?; return 0 }
     if args[0] == "__connect" && args.len() == 2 {
         watch_parent(args[1])?

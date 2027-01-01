@@ -52,7 +52,7 @@ Nix binaries use to find their libraries.
 | Inside the sandbox | Where it comes from | What survives |
 | --- | --- | --- |
 | `/workspace` | The current host directory, mounted read-write by default | All changes unless you use `--scratch` |
-| `/home/dev`, `/tmp` | Fresh temporary filesystems | Nothing |
+| `/home/dev`, `/tmp`, `/dev/shm` | Size-limited tmpfs mounts | Nothing |
 | `/cache` | `cache/` in the [host state directory](recipes.md#choose-a-state-directory), mounted read-write by default | All changes unless you use `--no-cache` or `--scratch` |
 | `/nix/store` | The base tools, requested packages and their dependencies | Managed on the host by Nix |
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
@@ -63,10 +63,17 @@ provides `/bin/sh`, `/usr/bin/env` and the conventional glibc loader path
 for the host architecture. It preserves `TERM` when set and adds the
 requested tools’ `bin` directories to `PATH` in the order listed.
 
-With `--scratch`, Bubblewrap mounts temporary filesystems at `/workspace`
-and `/cache`. Dogrun skips the project mount and the shared cache lock.
-Standard input, output and error stay connected. The host still manages
-tool manifests and Nix roots in the state directory.
+With `--scratch`, a [helper](../src/scratch.blood) creates a private
+directory under Dogrun’s state directory. Bubblewrap mounts two empty
+subdirectories at `/workspace` and `/cache`. Dogrun skips the project
+mount and the shared cache lock. Standard input, output and error stay
+connected. The host still manages tool manifests and Nix roots.
+
+The helper waits for the launcher and Bubblewrap to close their ends of
+a pipe, then removes the directory. This also handles a killed launcher.
+A host crash or killing the helper itself can leave a `scratch-*` directory
+behind. Stop all scratch runs using that state before inspecting and
+removing leftovers.
 
 In the default workspace, Dogrun masks the top-level `.git` entry so the
 command can’t use it to update the host’s index. Nested repositories,
@@ -89,7 +96,9 @@ credentials and Git checkouts stay in the temporary home.
 `--cache-write` takes an exclusive lock on the same cache. Dogrun briefly
 retries a busy lock before reporting `sandbox cache busy`. On first use,
 concurrent launches wait for one process to finish setting up the cache.
-`--no-cache` skips the lock and uses a private, empty tmpfs at `/cache`.
+`--no-cache` alone skips the lock and uses a private 1 GiB tmpfs at
+`/cache`. With `--scratch`, both disposable directories use the state
+filesystem even if you also pass `--no-cache`.
 
 [Cache mounts](../src/cache.blood) · [Workspace, environment and launch](../src/main.blood)
 
@@ -137,7 +146,9 @@ home, but the project still contains whatever Bun wrote. This includes
 
 Dogrun is designed for development work you trust. It shares the host kernel,
 inherits the caller’s resource limits and leaves standard input, output and
-error connected. It sets no CPU, memory or disk quota.
+error connected. The tmpfs limits are 1 GiB for `/tmp`, 512 MiB for
+`/home` and 256 MiB for `/dev/shm`. They apply per mount and allocate
+space on demand. Dogrun sets no overall CPU, memory or disk quota.
 
 The host shell handles expansion, redirection and pipelines. For example,
 `dogrun -- echo hello > file` opens `file` on the host, and

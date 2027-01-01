@@ -49,33 +49,108 @@ priv fn state_boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process } fails {
     check(!std.sys.Fs.exists("${s.other}/state")?, "created state through a workspace symlink")?
 }
 
-priv fn scratch(s: Suite) needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+priv fn scratch_dirs(s: Suite) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dirs: Vec<str> = []
+    for entry in std.sys.Fs.list(s.state)? {
+        if entry.name.starts_with("scratch-") { dirs.push("${s.state}/${entry.name}") }
+    }
+    dirs
+}
+
+priv fn scratch(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failure, std.sys.IoError } {
     let cache = "${s.state}/cache"
     std.sys.write_text("$cache/host-only", "shared")?
     let args: Vec<str> = ["--scratch", "--", "bash", "-ec", r#"
         test "$PWD" = /workspace
-        test ! -e "$1"
+        test ! -e "$1/private"
+        test ! -e "$2/host-only"
         for dir in /workspace /cache; do
-            test "$(stat -f -c %T "$dir")" = tmpfs
             entries=$(ls -A "$dir")
-            test -z "$entries"
+            test -z "$entries" || { echo "unexpected entries in $dir: $entries" >&2; exit 1; }
+            echo "$dir" > "$dir/scratch-output"
+            mkdir -p "$dir/locked/sub"
+            touch "$dir/locked/sub/file"
+            chmod 000 "$dir/locked"
         done
+        ln -s "$1" /workspace/host
+        ln -s "$2" /cache/shared
+        echo ready
+        read -r -t 30
+        cat scratch-output /cache/scratch-output
+    "#, "_", s.other.clone(), cache.clone()]
+    let first = start(s, args)?
+    defer std.sys.IoChild.abort(move first)
+    check(ready(mut first, 5)? == "ready\n", "first scratch run did not start")?
+    let active = scratch_dirs(s)?
+    check(active.len() == 1, "expected one scratch directory in ${s.state}: $active")?
+    // Both helpers must clean up when the launcher's control pipes close.
+    let online: Vec<str> = ["--network", "--no-cache"]
+    online.append_cloned(args)
+    let second = start(s, online)?
+    defer std.sys.IoChild.abort(move second)
+    check(ready(mut second, 5)? == "ready\n", "second scratch run did not start")?
+    let both = scratch_dirs(s)?
+    check(both.len() == 2 && both.contains(active[0]), "expected independent scratch directories: $both")?
+    let dev = std.sys.Fs.stat(s.state)?.dev
+    for root in both {
+        let st = std.sys.Fs.stat(root)?
+        check(st.kind is .Dir && st.dev == dev && st.mode & 0o777 == 0o700, "expected private state directory: $root")?
+        for name in ["workspace", "cache"] {
+            let dir = "$root/$name"
+            let child = std.sys.Fs.stat(dir)?
+            check(child.kind is .Dir && child.dev == dev, "$dir is not on the state filesystem")?
+            check(text("$dir/scratch-output")? == "/$name\n", "wrong scratch mount: $dir")?
+        }
+    }
+    stop(mut second, std.sys.SIGKILL)?
+    for entry in std.sys.Fs.list(s.state)? {
+        check(!entry.name.starts_with("proxy-"), "scratch proxy survived cancellation")?
+    }
+    let remaining_dirs = scratch_dirs(s)?
+    check(remaining_dirs == active, "after SIGKILL expected $active, found $remaining_dirs")?
+    first.write_all(b"done\n")?
+    check(finish(mut first, args, Options {})? == "/workspace\n/cache\n", "scratch peer lost its files")?
+    check(scratch_dirs(s)?.is_empty(), "scratch directory survived normal exit")?
+
+    let failed: Vec<str> = ["--scratch", "--", "bash", "-ec", r#"
         tee scratch-output /cache/scratch-output
         echo finished >&2
         exit 37
-    "#, "_", "${s.other}/private"]
+    "#]
     let opts = Options { shell: r#"HOME="$PWD" exec "$@" <<< 'scratch input'"#, code: 37, error: "finished" }
-    for attempt in 1..=2 {
-        check(expect(s, args, opts)? == "scratch input\n", "lost scratch input on run $attempt")?
-    }
+    check(expect(s, failed, opts)? == "scratch input\n", "lost scratch input")?
+    check(scratch_dirs(s)?.is_empty(), "scratch directory survived failed command")?
     for dir in [s.work.clone(), cache.clone()] {
         check(!std.sys.Fs.exists("$dir/scratch-output")?, "scratch wrote back to $dir")?
     }
+    check(text("${s.other}/private")? == "outside", "scratch cleanup followed the host symlink")?
     check(text("$cache/host-only")? == "shared", "scratch changed the shared cache")?
     std.sys.Fs.remove("$cache/host-only")?
 }
 
-priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+priv fn tmpfs_limits(s: Suite) needs { std.sys.Process } fails { Failure, std.sys.IoError } {
+    for mode in ["", "--scratch", "--no-cache"] {
+        let args: Vec<str> = []
+        if !mode.is_empty() { args.push(mode.clone()) }
+        args.append_move(["--", "bash", "-ec", r#"
+            limit() {
+                read -r type blocks size <<< "$(stat -f -c '%T %b %S' "$1")"
+                if [[ $type != tmpfs ]] || (( blocks * size != $2 * 1024 * 1024 )); then
+                    echo "$1: expected $2 MiB tmpfs, got $type with $blocks blocks of $size bytes" >&2
+                    exit 1
+                fi
+            }
+            limit /tmp 1024
+            limit /home 512
+            limit /dev/shm 256
+            if [[ $1 == --no-cache ]]; then limit /cache 1024; fi
+        "#, "_", mode.clone()])
+        let _ = run(s, args)?
+    }
+}
+
+priv fn boundaries(s: Suite)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let path = "${s.other}/private"
     std.sys.write_text(path, "outside")?
     let stat = std.sys.Fs.stat(path)?
@@ -100,7 +175,8 @@ priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio 
     // Scratch runs from HOME without inspecting the project's .git symlink.
     scratch(s)?
     std.sys.Fs.remove("${s.work}/.git")?
-    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries, Git symlink and --scratch\n")?
+    tmpfs_limits(s)?
+    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries, Git symlink, --scratch and tmpfs limits\n")?
 }
 
 priv fn isolation(s: Suite)

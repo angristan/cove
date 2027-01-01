@@ -79,8 +79,8 @@ priv fn usage() -> str {
         "--network        Enable the HTTPS CONNECT proxy for public destinations.",
         "Commands share a writable, persistent /cache by default, including with --network.",
         "--cache-write    Require exclusive access to /cache.",
-        "--no-cache       Start with empty, disposable sandbox caches.",
-        "--scratch        Start with an empty, disposable /workspace and /cache. Use stdin and stdout for files.",
+        "--no-cache       Skip the shared cache. Without --scratch, /cache is a 1 GiB tmpfs.",
+        "--scratch        Use a private, temporary /workspace and /cache on the state filesystem.",
         "Only run trusted commands; review workspace and shared cache data before networking.",
     ], "\n")
 }

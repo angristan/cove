@@ -63,9 +63,14 @@ output file from being overwritten. A failed command can leave an empty
 or partial output file on the host. Files created inside `/workspace` and
 `/cache` disappear on exit, even on failure.
 
-`--scratch` implies `--no-cache` and conflicts with `--cache-write`.
-It keeps the usual network policy and reuses Nix tools. For a command
-that needs your project files and a fresh cache, use `--no-cache` alone.
+`--scratch` uses the [state directory](#choose-a-state-directory) for
+both temporary directories. Choose a disk with enough free space. If the
+state directory is on tmpfs, scratch files still consume memory. A crash
+can [leave files behind](how-it-works.md#2-assemble-a-filesystem-for-one-command).
+
+`--scratch` keeps the usual network policy, reuses Nix tools and conflicts
+with `--cache-write`. For a command that needs your project files and a
+fresh cache, use `--no-cache` alone.
 
 ## Pick tools for one command
 
@@ -402,6 +407,7 @@ independent networks, even with the same name.
 | --- | --- |
 | `Landlock ABI 10 or later is required` | The running kernel must provide that ABI and enable Landlock. Dogrun won’t silently reduce isolation. |
 | Bubblewrap reports `Operation not permitted` | Check whether the host permits unprivileged user namespaces. Run as a regular user. |
+| `No space left on device` | Run `df -h /workspace /cache /tmp /home /dev/shm` inside the same sandbox. Check the [tmpfs limits](how-it-works.md#where-the-boundary-ends) and free space on the host. |
 | `sandbox cache busy` | Migration, `cache clean` or `--cache-write` needs exclusive access. Stop other cached commands, retry later or use `--no-cache` for a temporary cache. |
 | `command not found` | Request the package with `--packages` and check its executable name. A host `nix shell` does not pass its `PATH` through. |
 | Nix failed to provision a package | Read the preceding Nix error. Check the package name, host Nix access and whether local builds are allowed. |

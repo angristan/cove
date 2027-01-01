@@ -23,6 +23,43 @@ priv fn read_line(fd: std.os.Fd) -> str needs { std.os.Libc } fails { Failure } 
     data.to_str() catch { std.Malformed { .. } => fail Failure { message: "invalid helper output" } }
 }
 
+// A helper publishes a relative path on stdout, then watches stdin for
+// EOF. The launcher owns the writer and may lend it to Bubblewrap.
+priv linear struct Helper {
+    pid: i32
+    writer: std.os.Fd
+    path: str
+}
+
+priv fn stop_helper(move helper: Helper) needs { std.os.Libc, std.sys.ProcSys } fails { Failure } {
+    let Helper { pid, writer, .. } = move helper
+    std.os.close_quiet(move writer)
+    if wait(pid)? != 0 { fail Failure { message: "sandbox helper failed" } }
+}
+
+priv fn spawn_helper(state: str, action: str, move ready: std.os.Fd) -> Helper
+        needs { Linux, std.os.Libc, std.sys.ProcSys } fails { Failure } {
+    defer std.os.close_quiet(move ready)
+    let (reader, writer) = pipe()?
+    defer std.os.close_quiet(move reader)
+    errdefer std.os.close_quiet(move writer)
+    let pid = spawn(Child {
+        args: child_args(["/proc/self/exe", action.clone()])?,
+        cwd: state.clone(), input: reader.borrow().raw_fd(), output: ready.borrow().raw_fd(),
+    })?
+    Helper { pid, writer, path: "" }
+}
+
+priv fn start_helper(state: str, action: str) -> Helper
+        needs { Linux, std.os.Libc, std.sys.ProcSys } fails { Failure } {
+    let (reader, writer) = pipe()?
+    defer std.os.close_quiet(move reader)
+    let helper = spawn_helper(state, action, move writer)?
+    errdefer { let _ = try stop_helper(move helper) }
+    helper.path = read_line(reader)?.trim()
+    helper
+}
+
 priv struct Child {
     args: std.NonEmptyVec<str>
     env: Vec<str> = []
