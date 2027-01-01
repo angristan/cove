@@ -19,7 +19,7 @@ jobs:
             blood-sha256: 1f21bbccbfaca992082ffad6ad8fbc12656604109c6e017fc743ed463339e3d6
           - runner: ubuntu-24.04-arm
             nix-sha256: 1f177b572baadf8c09750028f047fe943a3615a34f3e4a43927367a1e0120801
-            blood-sha256: 544a5022a41ea35eb500fe94286579a2296f76a039540a6c33293acd507f1606
+            blood-sha256: 7f6a26f660577b851a0217e126c7709196d0b8e9610f592d4533d8b91297daa9
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
