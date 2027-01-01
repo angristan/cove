@@ -57,7 +57,7 @@ priv const WORK: u64 = ((1 << 15) - 1) - (1 << 6) - (1 << 11)
 @derive(Copy, std.Name, std.FromName)
 priv enum Policy { Loopback, Blocked, Proxy }
 
-priv fn landlock(mode: Policy) needs { Linux, std.os.Libc } fails { Failure } {
+priv fn landlock(mode: Policy, gpu: Gpu) needs { Linux, std.os.Libc } fails { Failure } {
     try {
         let abi = Linux.landlock_abi(SYS_LANDLOCK_CREATE_RULESET, 0, 0, LANDLOCK_CREATE_RULESET_VERSION)?
         if abi < 10 {
@@ -80,6 +80,13 @@ priv fn landlock(mode: Policy) needs { Linux, std.os.Libc } fails { Failure } {
         }
         for dev in [c"/dev/null", c"/dev/zero", c"/dev/full", c"/dev/tty"] {
             allow_path(fd, dev, WRITE)?
+        }
+        if gpu is .Nvidia {
+            // WRITE_FILE and IOCTL_DEV only on the three compute devices.
+            let access: u64 = (1 << 1) | (1 << 15)
+            for dev in [c"/dev/nvidia0", c"/dev/nvidiactl", c"/dev/nvidia-uvm"] {
+                allow_path(fd, dev, access)?
+            }
         }
         if mode is .Proxy {
             let rule = NetPort { allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP, port: 3128 }

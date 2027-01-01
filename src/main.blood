@@ -91,7 +91,7 @@ priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
 priv fn run(move opt: Options, move exe: str) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio }
         fails { Failure, std.sys.IoError } {
-    let Options { packages, network, cache, command } = move opt
+    let Options { packages, network, cache, gpu, command } = move opt
     let work = std.sys.Fs.resolve(".")?
     let state = state_dir(.Some(move work))?
     let cmd: Vec<str> = [
@@ -104,6 +104,7 @@ priv fn run(move opt: Options, move exe: str) -> u8
         "--symlink", config("LOADER"), config("INTERPRETER"),
         "--ro-bind", config("ETC"), "/etc", "--ro-bind", move exe, "/run/launch",
     ]
+    if gpu is .Nvidia { mount_nvidia(mut cmd)? }
     let locks = Vec.new_linear<std.os.Fd>()
     defer release_tools(move locks)
     mount_tools(mut cmd, mut locks, state, packages, network is .Proxy)?
@@ -116,24 +117,24 @@ priv fn run(move opt: Options, move exe: str) -> u8
     environment(mut cmd)
     if cache is .Disposable {
         cmd.append_move(["--tmpfs", "/cache"])
-        return dispatch(move cmd, state, -1, move network, move command)?
+        return dispatch(move cmd, state, -1, move network, gpu, move command)?
     }
     let lock = mount_cache(mut cmd, state, cargo, cache)?
     defer std.os.close_quiet(move lock)
-    dispatch(move cmd, state, lock.borrow().raw_fd(), move network, move command)?
+    dispatch(move cmd, state, lock.borrow().raw_fd(), move network, gpu, move command)?
 }
 
-priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Network, move command: Vec<str>) -> u8
+priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Network, gpu: Gpu, move command: Vec<str>) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Fs, std.os.Libc }
         fails { Failure, std.sys.IoError } {
     // Keep the membership lock or proxy alive until Bubblewrap exits.
     match move network {
-        .Loopback => sandbox(move cmd, sync_fd, .Loopback, move command)?,
-        .Blocked => sandbox(move cmd, sync_fd, .Blocked, move command)?,
+        .Loopback => sandbox(move cmd, sync_fd, gpu, .Loopback, move command)?,
+        .Blocked => sandbox(move cmd, sync_fd, gpu, .Blocked, move command)?,
         .Proxy => {
             let proxy = start_proxy(mut cmd, state)?
             defer stop_proxy(move proxy)
-            sandbox(move cmd, sync_fd, .Proxy, move command)?
+            sandbox(move cmd, sync_fd, gpu, .Proxy, move command)?
         },
         .Group { name, kind } => {
             let meta = std.sys.Fs.stat(".")?
@@ -143,15 +144,15 @@ priv fn dispatch(move cmd: Vec<str>, state: str, sync_fd: i32, move network: Net
             let member = join(dir, kind)?
             defer std.sys.Fs.close_quiet(move member)
             cmd.push("--share-net")
-            sandbox(move cmd, sync_fd, .Loopback, move command)?
+            sandbox(move cmd, sync_fd, gpu, .Loopback, move command)?
         },
     }
 }
 
-priv fn sandbox(move cmd: Vec<str>, fd: i32, policy: Policy, move command: Vec<str>) -> u8
+priv fn sandbox(move cmd: Vec<str>, fd: i32, gpu: Gpu, policy: Policy, move command: Vec<str>) -> u8
         needs { Linux, std.sys.ProcSys } fails { Failure } {
     if fd >= 0 { cmd.append_move(["--sync-fd", "$fd"]) }
-    cmd.append_move(["--remount-ro", "/", "--", "/run/launch", "inside", policy.name()])
+    cmd.append_move(["--remount-ro", "/", "--", "/run/launch", "inside", policy.name(), gpu.name()])
     cmd.append_move(move command)
     let pid = spawn(Child { args: child_args(move cmd)?, sync_fd: fd, supervised: true })?
     wait(pid)?
@@ -193,12 +194,15 @@ priv fn launch() -> u8
         return 0
     }
     let exe = std.sys.Fs.read_link("/proc/self/exe")?
-    if args[0] == "inside" && exe == "/run/launch" && args.len() >= 3 {
+    if args[0] == "inside" && exe == "/run/launch" && args.len() >= 4 {
         let .Some(policy) = Policy.from_name(args[1]) else {
             fail Failure { message: "invalid network policy" }
         }
+        let .Some(gpu) = Gpu.from_name(args[2]) else {
+            fail Failure { message: "invalid GPU policy" }
+        }
         if policy is .Proxy { relay()? }
-        landlock(policy)?
+        landlock(policy, gpu)?
         // Initialize the target in the cache, after confinement.
         if std.sys.Fs.exists("/home/dev/.cargo/registry")? {
             std.sys.Fs.make_dir_all("/cache/cargo-registry")?
@@ -206,17 +210,17 @@ priv fn launch() -> u8
                 fail Failure { message: "expected a Cargo registry directory" }
             }
         }
-        let .Some(program) = std.sys.which(args[2], .AllowScripts) else {
-            fail Failure { message: "command not found: ${args[2]}" }
+        let .Some(program) = std.sys.which(args[3], .AllowScripts) else {
+            fail Failure { message: "command not found: ${args[3]}" }
         }
         let _old = std.sys.ProcSys.signal(std.sys.SIGPIPE, std.os.SIG_DFL)
         let env = std.sys.Env.snapshot()
-        std.sys.exec_replace(program, args.slice(2, args.len()), env) catch {
+        std.sys.exec_replace(program, args.slice(3, args.len()), env) catch {
             e => {
                 // Match execvp for executable text files without a shebang.
                 if e.code != ENOEXEC { fail Failure { message: "cannot execute $program (errno ${e.code})" } }
                 let script: Vec<str> = ["/bin/sh", "--", program.clone()]
-                script.append_move(args.slice(3, args.len()))
+                script.append_move(args.slice(4, args.len()))
                 std.sys.exec_replace("/bin/sh", script, env) catch {
                     err => fail Failure { message: "cannot start /bin/sh (errno ${err.code})" }
                 }

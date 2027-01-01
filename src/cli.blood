@@ -46,7 +46,11 @@ priv fn maintenance(args: Vec<str>) -> Maintenance fails { Failure } {
     .Gc { age_ns: days.to_i64() * DAY_NS, dry_run }
 }
 
+@derive(Copy, std.Name, std.FromName)
+priv enum Gpu { Disabled, Nvidia }
+
 priv struct Options {
+    gpu: Gpu = .Disabled
     packages: Vec<str> = []
     network: Network = .Loopback
     cache: CacheMode = .Shared
@@ -55,7 +59,7 @@ priv struct Options {
 
 priv fn usage() -> str {
     std.text.join([
-        "dogrun [--packages NAME,...] [--no-loopback | --group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
+        "dogrun [--packages NAME,...] [--gpu nvidia] [--no-loopback | --group NAME | --browser-group NAME | --network] [--cache-write | --no-cache] -- COMMAND [ARG...]",
         "dogrun cache info           Show disk usage of the shared package cache.",
         "dogrun cache clean          Empty the shared package cache with exclusive access.",
         "dogrun gc --older-than 30d  Release inactive Nix toolchains older than the given number of days.",
@@ -64,6 +68,7 @@ priv fn usage() -> str {
         "Mount the current directory read-write at /workspace with a disposable HOME.",
         "Each command gets private localhost by default, with no external network access.",
         "--packages       Select pinned nixpkgs attributes by dotted path. Host Nix may fetch or build tools even offline.",
+        "--gpu nvidia     Expose NVIDIA GPU 0 and the host CUDA driver to a trusted command.",
         "--no-loopback    Block TCP and UDP even on localhost.",
         "--group          Share private loopback with live jobs in this directory and group.",
         "--browser-group  Share a separate private group where Chromium reports online without internet.",
@@ -97,6 +102,12 @@ priv fn parse(args: Vec<str>) -> Options fails { Failure } {
         if flag == "--" {
             opt.command = args.slice(i, args.len())
             break
+        } else if flag == "--gpu" {
+            if !(opt.gpu is .Disabled) || i >= args.len() || args[i] != "nvidia" {
+                fail Failure { message: "expected --gpu nvidia once" }
+            }
+            opt.gpu = .Nvidia
+            i += 1
         } else if flag == "--network" {
             if !(opt.network is .Loopback || opt.network is .Proxy) { fail Failure { message: usage() } }
             opt.network = .Proxy

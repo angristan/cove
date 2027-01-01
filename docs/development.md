@@ -77,6 +77,18 @@ It also runs a temporary Playwright spec to check visible text and
 nix run .#smoke -- ./result/bin/dogrun --toolchains
 ```
 
+### Optional NVIDIA check
+
+On a host with [one NVIDIA GPU](recipes.md#run-a-cuda-program), run the
+[hardware test](../tests/nvidia.py) from a clean checkout after `nix build`:
+
+```sh
+./result/bin/dogrun --gpu nvidia --no-loopback --no-cache --packages python3 -- python3 -I tests/nvidia.py
+```
+
+This initializes the CUDA driver, counts devices and checks that Landlock
+still blocks TCP connections. The regular suite needs no GPU.
+
 ## Continuous integration
 
 [GitHub Actions](../.github/workflows/ci.yml) evaluates both architectures

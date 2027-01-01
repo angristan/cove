@@ -1,0 +1,58 @@
+namespace dogrun
+
+test "GPU access requires a supported explicit request before the command" {
+    let plain = parse(["--", "echo", "--gpu", "nvidia"])?
+    assert plain.gpu is .Disabled
+    assert plain.command == ["echo", "--gpu", "nvidia"]
+    let opts = parse(["--gpu", "nvidia", "--no-cache", "--no-loopback", "--", "true"])?
+    assert opts.gpu is .Nvidia
+    assert opts.cache is .Disposable
+    assert opts.network is .Blocked
+    assert (try parse(["--gpu"])).is_err()
+    assert (try parse(["--gpu", "--", "true"])).is_err()
+    assert (try parse(["--gpu", "all", "--", "true"])).is_err()
+    assert (try parse(["--gpu", "nvidia", "--gpu", "nvidia", "--", "true"])).is_err()
+}
+
+test "driver versions contain only dotted decimal components" {
+    assert driver_version("620.85.02\n")? == "620.85.02"
+    assert driver_version("580.95")? == "580.95"
+    for value in ["", "620", ".620", "620.", "620..1", "620/1", "620.1/../file", "620.1\n2", "620.beta"] {
+        assert (try driver_version(value)).is_err()
+    }
+}
+
+test "driver discovery requires a complete matching set in one directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let a = tmp.join("first")?
+        let b = tmp.join("second")?
+        let dirs = [tmp.join("missing")?, a.clone(), b.clone()]
+        std.sys.Fs.create_dir(a)?
+        std.sys.Fs.create_dir(b)?
+        std.sys.write_text("$a/libcuda.so.620.1", "")?
+        std.sys.write_text("$b/libcuda.so.619.1", "")?
+        std.sys.write_text("$b/libnvidia-ptxjitcompiler.so.620.1", "")?
+        std.sys.write_text("$b/libnvidia-gpucomp.so.620.1", "")?
+        assert driver_dir("620.1", dirs)?.is_none()
+        std.sys.write_text("$b/libcuda.so.620.1", "")?
+        assert driver_dir("620.1", dirs)? is .Some(dir) && dir == b
+    }
+}
+
+test "CUDA mounts only the compute nodes and matching driver files" {
+    let cmd: Vec<str> = []
+    nvidia_mounts(mut cmd, "/usr/lib", "620.85.02")
+    assert cmd == [
+        "--dev-bind", "/dev/nvidia0", "/dev/nvidia0",
+        "--dev-bind", "/dev/nvidiactl", "/dev/nvidiactl",
+        "--dev-bind", "/dev/nvidia-uvm", "/dev/nvidia-uvm",
+        "--ro-bind", "/usr/lib/libcuda.so.620.85.02", "/run/nvidia/libcuda.so.620.85.02",
+        "--ro-bind", "/usr/lib/libnvidia-ptxjitcompiler.so.620.85.02", "/run/nvidia/libnvidia-ptxjitcompiler.so.620.85.02",
+        "--ro-bind", "/usr/lib/libnvidia-gpucomp.so.620.85.02", "/run/nvidia/libnvidia-gpucomp.so.620.85.02",
+        "--symlink", "libcuda.so.620.85.02", "/run/nvidia/libcuda.so.1",
+        "--symlink", "libnvidia-ptxjitcompiler.so.620.85.02", "/run/nvidia/libnvidia-ptxjitcompiler.so.1",
+        "--setenv", "LD_LIBRARY_PATH", "/run/nvidia",
+    ]
+}

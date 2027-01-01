@@ -85,6 +85,11 @@ priv fn isolation(s: Suite)
     check(output == arg, "shell argument changed")?
     let _ = run(s, ["--", "bash", "-ec", r#"
         test ! -s .git
+        test ! -e /dev/nvidia0
+        test ! -e /dev/nvidiactl
+        test ! -e /dev/nvidia-uvm
+        test ! -e /run/nvidia
+        test -z "${LD_LIBRARY_PATH-}"
         test ! -e /nix/var/nix/daemon-socket/socket
         test -z "${TEST_MARKER-}"
         test "$(whoami)" = dev
@@ -99,8 +104,12 @@ priv fn isolation(s: Suite)
     let _ = run(s, ["--", "bash", "-ec", "test ! -e .git/config; test ! -w .git"])?
     check(text("$marker/config")? == "private", "overwrote Git configuration")?
     check(text("${s.work}/persistent")? == "work\n", "workspace change missing")?
+    if !std.sys.Fs.exists("/sys/module/nvidia/version")? {
+        let _ = expect(s, ["--gpu", "nvidia", "--", "true"], Options { code: 125, error: "NVIDIA driver" })?
+    }
     let _ = run(s, ["--", "bash", "-ec", "test ! -e /tmp/temporary; test ! -e ~/temporary"])?
     let invalid: Vec<Vec<str>> = [
+        ["--gpu", "all"],
         ["--group", "../bad"],
         ["--packages", "nodejs,../bad"],
         ["--network", "--group", "test"],

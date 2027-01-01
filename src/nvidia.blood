@@ -1,0 +1,75 @@
+namespace dogrun
+
+priv const NVIDIA_DEVICES: [str; 3] = ["/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"]
+
+// Use the running kernel module's version. Never search the caller's library
+// path or combine files from different driver installations.
+priv fn driver_version(value: str) -> str fails { Failure } {
+    let version = value.trim()
+    let parts = version.split(".")
+    let invalid = Failure { message: "invalid NVIDIA driver version" }
+    if parts.len() < 2 { fail invalid }
+    for part in parts {
+        if part.is_empty() { fail invalid }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { fail invalid }
+        }
+    }
+    version
+}
+
+priv fn nvidia_libraries(version: str) -> Vec<str> {
+    ["libcuda.so.$version", "libnvidia-ptxjitcompiler.so.$version", "libnvidia-gpucomp.so.$version"]
+}
+
+priv fn driver_dirs() -> Vec<str> needs { std.sys.Env } fails { Failure } {
+    let multiarch = match std.os.uname_arch() {
+        .Some(.X86_64) => "/usr/lib/x86_64-linux-gnu",
+        .Some(.Aarch64) => "/usr/lib/aarch64-linux-gnu",
+        .None => fail Failure { message: "unknown host architecture" },
+    }
+    ["/run/opengl-driver/lib", multiarch, "/usr/lib64", "/usr/lib"]
+}
+
+priv fn driver_dir(version: str, dirs: [str]) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let libs = nvidia_libraries(version)
+    for dir in dirs {
+        let complete = for lib in libs {
+            let path = std.sys.Fs.resolve("$dir/$lib")?
+            if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) {
+                break false
+            }
+        } else { true }
+        if complete { return .Some(dir.clone()) }
+    }
+    .None
+}
+
+priv fn nvidia_mounts(mut cmd: Vec<str>, dir: str, version: str) {
+    for dev in NVIDIA_DEVICES {
+        cmd.append_move(["--dev-bind", dev.clone(), dev.clone()])
+    }
+    for lib in nvidia_libraries(version) {
+        cmd.append_move(["--ro-bind", "$dir/$lib", "/run/nvidia/$lib"])
+    }
+    for lib in ["libcuda", "libnvidia-ptxjitcompiler"] {
+        cmd.append_move(["--symlink", "$lib.so.$version", "/run/nvidia/$lib.so.1"])
+    }
+    setting(mut cmd, "LD_LIBRARY_PATH", "/run/nvidia")
+}
+
+priv fn mount_nvidia(mut cmd: Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+    let raw = std.sys.Fs.read_text("/sys/module/nvidia/version") catch {
+        _ => fail Failure { message: "--gpu nvidia requires a loaded NVIDIA driver" }
+    }
+    let version = driver_version(raw)?
+    for dev in NVIDIA_DEVICES {
+        if std.sys.Fs.stat(dev)?.mode & 0o170000 != 0o020000 {
+            fail Failure { message: "expected a character device: $dev" }
+        }
+    }
+    let .Some(dir) = driver_dir(version, driver_dirs()?)? else {
+        fail Failure { message: "missing NVIDIA $version driver libraries (cuda, ptxjitcompiler, gpucomp)" }
+    }
+    nvidia_mounts(mut cmd, dir, version)
+}

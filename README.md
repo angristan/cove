@@ -94,6 +94,18 @@ Run as a regular user on Linux with [Nix](https://nixos.org/download/)
 Landlock ABI 10+. Dogrun builds for x86-64 and ARM64 (experimental).
 See the [CPU requirements](docs/development.md).
 
+## NVIDIA GPUs
+
+On a single-GPU Linux host, add `--gpu nvidia` to give a trusted command
+access to the CUDA driver. GPU access is off by default.
+
+```sh
+dogrun --gpu nvidia -- ./my-cuda-program
+```
+
+The command can use the host GPU and its memory alongside other processes.
+Dogrun sets no GPU quota. See [CUDA requirements and a driver check](docs/recipes.md#run-a-cuda-program).
+
 ## Local servers
 
 Each invocation gets its own `localhost`. A test can start a server and

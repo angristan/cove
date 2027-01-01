@@ -268,6 +268,41 @@ dogrun --cache-write --packages nodejs -- npm cache clean --force
 
 For a single cold build, use `--no-cache` to leave saved data intact.
 
+## Run a CUDA program
+
+Use `--gpu nvidia` on a Linux host with one NVIDIA GPU. To check the
+driver without installing a machine learning framework, run this from
+a dedicated working directory:
+
+```sh
+dogrun --gpu nvidia --packages python3 -- python3 -I -c '
+import ctypes as c
+cuda = c.CDLL("libcuda.so.1")
+count = c.c_int()
+for rc in [cuda.cuInit(0), cuda.cuDeviceGetCount(c.byref(count))]:
+    if rc:
+        raise SystemExit(f"CUDA driver error: {rc}")
+print("CUDA devices:", count.value)
+'
+```
+
+Expect `CUDA devices: 1`. Your account needs read and write access to
+`/dev/nvidia0`, `/dev/nvidiactl` and `/dev/nvidia-uvm`. Dogrun mounts those
+three nodes and allows device ioctls on them. Only use this option with
+code you trust: it gives the workload direct access to the host GPU driver.
+Other jobs can compete for memory and compute time.
+
+Dogrun reads `/sys/module/nvidia/version` and looks for `libcuda`,
+`libnvidia-ptxjitcompiler` and `libnvidia-gpucomp` with that exact version
+in one directory. It checks `/run/opengl-driver/lib`, the architecture’s
+multiarch directory under `/usr/lib`, `/usr/lib64` and `/usr/lib`. It mounts
+the files read-only at `/run/nvidia` and sets `LD_LIBRARY_PATH` to that
+directory. A missing driver, library or device stops the launch.
+
+Supply any CUDA runtime libraries and framework packages your program needs.
+The flag leaves the network and cache settings unchanged. It does not expose
+the host CUDA toolkit, `nvidia-smi` or display devices.
+
 ## Test a local server
 
 If the test suite starts its own server, use the default network. The
