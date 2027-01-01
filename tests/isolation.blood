@@ -49,6 +49,32 @@ priv fn state_boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process } fails {
     check(!std.sys.Fs.exists("${s.other}/state")?, "created state through a workspace symlink")?
 }
 
+priv fn scratch(s: Suite) needs { std.sys.Fs, std.sys.Process } fails { Failure, std.sys.IoError } {
+    let cache = "${s.state}/cache"
+    std.sys.write_text("$cache/host-only", "shared")?
+    let args: Vec<str> = ["--scratch", "--", "bash", "-ec", r#"
+        test "$PWD" = /workspace
+        test ! -e "$1"
+        for dir in /workspace /cache; do
+            test "$(stat -f -c %T "$dir")" = tmpfs
+            entries=$(ls -A "$dir")
+            test -z "$entries"
+        done
+        tee scratch-output /cache/scratch-output
+        echo finished >&2
+        exit 37
+    "#, "_", "${s.other}/private"]
+    let opts = Options { shell: r#"HOME="$PWD" exec "$@" <<< 'scratch input'"#, code: 37, error: "finished" }
+    for attempt in 1..=2 {
+        check(expect(s, args, opts)? == "scratch input\n", "lost scratch input on run $attempt")?
+    }
+    for dir in [s.work.clone(), cache.clone()] {
+        check(!std.sys.Fs.exists("$dir/scratch-output")?, "scratch wrote back to $dir")?
+    }
+    check(text("$cache/host-only")? == "shared", "scratch changed the shared cache")?
+    std.sys.Fs.remove("$cache/host-only")?
+}
+
 priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let path = "${s.other}/private"
     std.sys.write_text(path, "outside")?
@@ -71,8 +97,10 @@ priv fn boundaries(s: Suite) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio 
     })?
     std.sys.Fs.symlink(path, "${s.work}/.git")?
     let _ = expect(s, ["--", "true"], Options { code: 125 })?
+    // Scratch runs from HOME without inspecting the project's .git symlink.
+    scratch(s)?
     std.sys.Fs.remove("${s.work}/.git")?
-    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries and Git symlink\n")?
+    std.sys.Stdio.write_out("ok: descriptor isolation, signals, state boundaries, Git symlink and --scratch\n")?
 }
 
 priv fn isolation(s: Suite)

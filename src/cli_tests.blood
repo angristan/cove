@@ -98,6 +98,21 @@ test "cache flags allow repeats independently of network access" {
     assert disposable.network is .Proxy
 }
 
+test "scratch discards the workspace and cache without changing the network" {
+    assert parse(["--", "true"])?.workspace is .Project
+    assert parse(["--no-cache", "--", "true"])?.workspace is .Project
+    let scratch = parse(["--scratch", "--", "true"])?
+    assert scratch.workspace is .Scratch
+    assert scratch.cache is .Disposable
+    assert scratch.network is .Loopback
+    let opts = parse(["--no-cache", "--scratch", "--network", "--no-cache", "--", "true"])?
+    assert opts.workspace is .Scratch
+    assert opts.cache is .Disposable
+    assert opts.network is .Proxy
+    assert (try parse(["--cache-write", "--scratch", "--", "true"])).is_err()
+    assert (try parse(["--scratch", "--cache-write", "--", "true"])).is_err()
+}
+
 test "reject conflicting cache flags in either order" {
     assert (try parse(["--cache-write", "--no-cache", "--", "true"])).is_err()
     assert (try parse(["--no-cache", "--cache-write", "--", "true"])).is_err()

@@ -4,7 +4,7 @@
 
 <h1 align="center">Dogrun</h1>
 
-Dogrun runs builds and tests in a fresh Linux sandbox with the tools you
+Dogrun runs commands in a fresh Linux sandbox with the tools you
 choose on the command line.
 
 When you run `bun test` in your shell, the tests can read `~/.ssh`, inherit
@@ -32,6 +32,14 @@ or adding a Nix file to your repository.
 **Your project stays writable.** If the tests write a coverage report, you
 keep it. If they delete a file, it stays deleted. Use a checkout without
 secrets: Dogrun hides the top-level `.git` entry, but `.env` is still visible.
+
+For a one-off command, [`--scratch`](docs/recipes.md#process-a-single-file)
+starts with an empty workspace and cache. The command can read standard
+input without seeing the rest of the directory:
+
+```sh
+dogrun --scratch -- sha256sum < archive.tar
+```
 
 ## How it works
 

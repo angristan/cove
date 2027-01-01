@@ -35,30 +35,37 @@ If the example fails, check the [requirements](../README.md#try-it) and
 
 ## Process a single file
 
-Dogrun mounts the current directory read-write. To convert one recording
-without sharing the rest of the folder, copy it into a private directory.
-This example uses Bash and GNU `cp` with `--update=none-fail`. Start in
-the directory containing `input.wav`.
+Use `--scratch` to run a command without mounting the current directory
+or the shared cache. You can run it from your home directory. Pass only
+the data you want the command to read:
 
-```bash
+```sh
+dogrun --scratch -- wc -l < notes.txt
+```
+
+For tools that need filenames, create files inside the sandbox. This
+example converts a recording to mono at 16 kHz and writes the result to
+standard output after FFmpeg finishes:
+
+```sh
 (
-  set -eu
-  work=$(mktemp -d)
-  trap 'rm -rf -- "$work"' EXIT
-  cp -- input.wav "$work/input.wav"
-  (
-    cd "$work"
-    dogrun --no-cache --packages ffmpeg -- \
-      ffmpeg -loglevel error -i input.wav -ac 1 -ar 16000 output.wav
-  )
-  test -f "$work/output.wav" && test ! -L "$work/output.wav" || exit 1
-  cp -T --update=none-fail -- "$work/output.wav" output.wav
+  set -C
+  dogrun --scratch --packages ffmpeg -- bash -ec '
+    cat > input.wav
+    ffmpeg -loglevel error -i input.wav -ac 1 -ar 16000 output.wav
+    cat output.wav
+  ' < input.wav > output.wav
 )
 ```
 
-The result is a mono WAV file at 16 kHz. The final copy fails if
-`output.wav` already exists. `--no-cache` gives FFmpeg a disposable cache.
-The shell trap removes the working directory when the subshell exits.
+The host shell opens both files. `set -C` protects an existing regular
+output file from being overwritten. A failed command can leave an empty
+or partial output file on the host. Files created inside `/workspace` and
+`/cache` disappear on exit, even on failure.
+
+`--scratch` implies `--no-cache` and conflicts with `--cache-write`.
+It keeps the usual network policy and reuses Nix tools. For a command
+that needs your project files and a fresh cache, use `--no-cache` alone.
 
 ## Pick tools for one command
 

@@ -51,9 +51,9 @@ Nix binaries use to find their libraries.
 
 | Inside the sandbox | Where it comes from | What survives |
 | --- | --- | --- |
-| `/workspace` | The current host directory, mounted read-write | Every file change, even if the command fails |
+| `/workspace` | The current host directory, mounted read-write by default | All changes unless you use `--scratch` |
 | `/home/dev`, `/tmp` | Fresh temporary filesystems | Nothing |
-| `/cache` | `cache/` in the [host state directory](recipes.md#choose-a-state-directory), mounted read-write | All changes unless you use `--no-cache` |
+| `/cache` | `cache/` in the [host state directory](recipes.md#choose-a-state-directory), mounted read-write by default | All changes unless you use `--no-cache` or `--scratch` |
 | `/nix/store` | The base tools, requested packages and their dependencies | Managed on the host by Nix |
 | `/etc` | Minimal user, group, loopback and CA certificate files | Read-only |
 
@@ -63,10 +63,16 @@ provides `/bin/sh`, `/usr/bin/env` and the conventional glibc loader path
 for the host architecture. It preserves `TERM` when set and adds the
 requested tools’ `bin` directories to `PATH` in the order listed.
 
-Dogrun masks the top-level `.git` entry so the command can’t use it to update
-the host’s index. Nested repositories, ignored files, hard links and build
-outputs still matter. Treat the entire directory as writable input. Check
-changes before running anything from it on the host.
+With `--scratch`, Bubblewrap mounts temporary filesystems at `/workspace`
+and `/cache`. Dogrun skips the project mount and the shared cache lock.
+Standard input, output and error stay connected. The host still manages
+tool manifests and Nix roots in the state directory.
+
+In the default workspace, Dogrun masks the top-level `.git` entry so the
+command can’t use it to update the host’s index. Nested repositories,
+ignored files, hard links and build outputs still matter. Treat the entire
+directory as writable input. Check changes before running anything from
+it on the host.
 
 ### How concurrent writes work
 
@@ -100,9 +106,10 @@ and UDP even on `127.0.0.1` and `::1`. Both modes block connections to
 host Unix sockets in the workspace.
 
 `--group` lets live commands share a private network namespace. The name,
-workspace identity, state directory and group mode must match. A launcher
-holds a kernel lock while it belongs to a group. The last member leaving
-releases the network, so there’s no service to shut down separately.
+host directory, state directory and group mode must match, even with
+`--scratch`. A launcher holds a kernel lock while it belongs to a group.
+The last member leaving releases the network, so there’s no service to
+shut down separately.
 
 `--network` starts a temporary copy of Dogrun as a host proxy. A relay inside
 the sandbox forwards CONNECT requests from loopback to a private Unix socket.

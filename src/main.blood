@@ -36,13 +36,14 @@ priv fn state_path(home: str) -> str needs { std.sys.Env } fails { Failure } {
     "$home/.local/state/dogrun"
 }
 
-priv fn state_dir(work: Option<str>) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
+priv fn state_dir(mode: Option<Workspace>) -> str needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Env } fails { Failure, std.sys.IoError } {
     let .Some(dir) = std.sys.Env.var("HOME") else { fail Failure { message: "missing HOME" } }
     let home = std.sys.Fs.resolve(dir)?
     let state = state_path(home)?
     if Linux.uid() == 0 || !state.starts_with("/") {
         fail Failure { message: "use a dedicated project directory and separate absolute state path as a regular user" }
     }
+    let work: Option<str> = if mode is .Some(.Project) { .Some(std.sys.Fs.resolve(".")?) } else { .None }
     if work is .Some(project) {
         // Reject a path through a workspace symlink even if it resolves outside.
         let lexical = std.path.normalize(state)
@@ -55,13 +56,18 @@ priv fn state_dir(work: Option<str>) -> str needs { Linux, std.os.Libc, std.sys.
     if work is .Some(project) && (within(resolved, project) || within(project, resolved)) {
         fail Failure { message: "workspace overlaps sandbox state" }
     }
-    if work.is_none() && !std.sys.Fs.exists(state)? { return resolved }
+    // Only maintenance commands can skip creating a missing state directory.
+    if mode.is_none() && !std.sys.Fs.exists(state)? { return resolved }
     private_dir(state)?
     if std.sys.Fs.resolve(state)? != resolved { fail Failure { message: "sandbox state changed during setup" } }
     resolved
 }
 
-priv fn workspace(mut cmd: Vec<str>) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+priv fn mount_workspace(mut cmd: Vec<str>, mode: Workspace) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    if mode is .Scratch {
+        cmd.append_move(["--tmpfs", "/workspace", "--chdir", "/workspace"])
+        return
+    }
     cmd.append_move(["--bind", ".", "/workspace", "--chdir", "/workspace"])
     if std.sys.Fs.exists(".git")? {
         match std.sys.Fs.stat(".git")?.kind {
@@ -91,9 +97,8 @@ priv fn environment(mut cmd: Vec<str>) needs { std.sys.Env } {
 priv fn run(move opt: Options, move exe: str) -> u8
         needs { Linux, std.sys.ProcSys, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio }
         fails { Failure, std.sys.IoError } {
-    let Options { packages, network, cache, gpu, command } = move opt
-    let work = std.sys.Fs.resolve(".")?
-    let state = state_dir(.Some(move work))?
+    let Options { workspace, packages, network, cache, gpu, command } = move opt
+    let state = state_dir(.Some(workspace))?
     let cmd: Vec<str> = [
         config("BWRAP"), "--unshare-all", "--unshare-user", "--disable-userns",
         "--uid", "1000", "--gid", "1000", "--hostname", "sandbox",
@@ -113,7 +118,7 @@ priv fn run(move opt: Options, move exe: str) -> u8
     if cargo {
         cmd.append_move(["--symlink", "/cache/cargo-registry", "/home/dev/.cargo/registry"])
     }
-    workspace(mut cmd)?
+    mount_workspace(mut cmd, workspace)?
     environment(mut cmd)
     if cache is .Disposable {
         cmd.append_move(["--tmpfs", "/cache"])

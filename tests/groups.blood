@@ -84,7 +84,9 @@ priv fn cancellation(s: Suite)
         defer std.sys.IoChild.abort(move writer)
         check(ready(mut writer, 5)? == "ready\n", "cache writer did not start")?
         let _ = expect(s, ["--", "true"], Options { code: 125 })?
-        let _ = run(s, ["--no-cache", "--", "bash", "-ec", "test ! -e /cache/before; echo private >/cache/before"])?
+        for flag in ["--no-cache", "--scratch"] {
+            let _ = run(s, [flag.clone(), "--", "bash", "-ec", "test ! -e /cache/before; echo private >/cache/before"])?
+        }
         stop(mut writer, std.sys.SIGKILL)?
         for entry in std.sys.Fs.list(s.state)? {
             check(!entry.name.starts_with("proxy-"), "proxy directory survived cancellation")?
