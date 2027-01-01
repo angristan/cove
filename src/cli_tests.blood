@@ -13,6 +13,13 @@ test "maintenance requires an explicit action and a positive age in days" {
     }
 }
 
+test "GC accepts only a single day suffix and a representable duration" {
+    let max_days = std.i64.MAX / DAY_NS
+    assert maintenance(["gc", "--older-than", "${max_days}d"])? is .Gc { age_ns, .. } && age_ns == max_days * DAY_NS
+    assert (try maintenance(["gc", "--older-than", "${max_days + 1}d"])).is_err()
+    assert (try maintenance(["gc", "--older-than", "30dd"])).is_err()
+}
+
 test "only a preview may omit the GC threshold" {
     assert maintenance(["gc", "--dry-run"])? is .Gc { age_ns, dry_run: true } && age_ns == 30 * DAY_NS
     let valid: Vec<Vec<str>> = [["gc", "--dry-run", "--older-than", "7d"], ["gc", "--older-than", "7d", "--dry-run"]]
