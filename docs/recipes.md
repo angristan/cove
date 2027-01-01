@@ -33,6 +33,33 @@ project but had separate home directories.
 If the example fails, check the [requirements](../README.md#try-it) and
 [troubleshooting table](#diagnose-a-failed-launch).
 
+## Process a single file
+
+Dogrun mounts the current directory read-write. To convert one recording
+without sharing the rest of the folder, copy it into a private directory.
+This example uses Bash and GNU `cp` with `--update=none-fail`. Start in
+the directory containing `input.wav`.
+
+```bash
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cp -- input.wav "$work/input.wav"
+  (
+    cd "$work"
+    dogrun --no-cache --packages ffmpeg -- \
+      ffmpeg -loglevel error -i input.wav -ac 1 -ar 16000 output.wav
+  )
+  test -f "$work/output.wav" && test ! -L "$work/output.wav" || exit 1
+  cp -T --update=none-fail -- "$work/output.wav" output.wav
+)
+```
+
+The result is a mono WAV file at 16 kHz. The final copy fails if
+`output.wav` already exists. `--no-cache` gives FFmpeg a disposable cache.
+The shell trap removes the working directory when the subshell exits.
+
 ## Pick tools for one command
 
 The test commands assume you already have the project’s dependencies.
@@ -50,6 +77,11 @@ a dotted path such as `llvmPackages.clang`.
 The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
 `playwright-browsers` to specific outputs. It accepts neither Nix expressions
 nor arbitrary flake URLs.
+
+`--packages` adds executables to `PATH`. For a script that uses only
+Python’s standard library, run `dogrun --packages python3 -- python3 script.py`.
+Adding `python3Packages.pillow` doesn’t put Pillow on Python’s import path.
+Use a project environment with the modules your script needs.
 
 Save results in `/workspace` if you want to keep them. The compiler example
 leaves the executable in `/tmp`, so it disappears on exit.

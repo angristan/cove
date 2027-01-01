@@ -162,6 +162,6 @@ See [cache cleanup](docs/recipes.md#clear-a-shared-cache),
 
 ## Guides
 
-[First run](docs/recipes.md#first-run) · [Install dependencies](docs/recipes.md#downloads) · [Reuse a cache](docs/recipes.md#reuse-a-cache) · [Run a local server](docs/recipes.md#share-a-local-server) · [Browser tests](docs/recipes.md#run-browser-tests-without-internet)
+[First run](docs/recipes.md#first-run) · [Process a single file](docs/recipes.md#process-a-single-file) · [Install dependencies](docs/recipes.md#downloads) · [Reuse a cache](docs/recipes.md#reuse-a-cache) · [Run a local server](docs/recipes.md#share-a-local-server) · [Browser tests](docs/recipes.md#run-browser-tests-without-internet)
 
 [Architecture](docs/how-it-works.md) · [Troubleshooting](docs/recipes.md#diagnose-a-failed-launch) · [Build and test](docs/development.md) · [MIT license](LICENSE)
