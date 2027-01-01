@@ -16,7 +16,7 @@ jobs:
         include:
           - runner: ubuntu-24.04
             nix-sha256: b12ab64a291e41846b9da37b7f56eafa7683deaa267bafb2ed43440ab2f45f13
-            blood-sha256: 6423fccc021530da1c9662cc6fe10df0895c2b629ab3b7c19b53ae938ab53785
+            blood-sha256: 1f21bbccbfaca992082ffad6ad8fbc12656604109c6e017fc743ed463339e3d6
           - runner: ubuntu-24.04-arm
             nix-sha256: 1f177b572baadf8c09750028f047fe943a3615a34f3e4a43927367a1e0120801
             blood-sha256: 544a5022a41ea35eb500fe94286579a2296f76a039540a6c33293acd507f1606
@@ -91,10 +91,16 @@ jobs:
           cd "$sealed/libexec/blood"
           sha256sum --check --strict "$GITHUB_WORKSPACE/nix/blood-arm64.sha256"
           nix --extra-experimental-features nix-command hash path std-store
-          mapfile -t libs < <(find std-store -name '*.so')
-          test "${#libs[@]}" -eq 1
-          readelf -hdW "${libs[0]}" | tee "$RUNNER_TEMP/runtime.elf"
-          grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/runtime.elf"
+          # Only Linux x86-64 ships a dev .so. ARM64 seals O0 through O3 archives.
+          shopt -s nullglob
+          archives=(std-store/k2-std/*/std-archive/aarch64-unknown-linux-gnu/*/libblood_std-*.a)
+          test "${#archives[@]}" -eq 4
+          for archive in "${archives[@]}"; do
+            LC_ALL=C readelf -hW "$archive" | awk -v file="$archive" '
+              /Machine:/ { if ($2 != "AArch64") exit 1; objects++ }
+              END { print objects + 0, "AArch64 objects in", file; if (!objects) exit 1 }
+            '
+          done
 
       - name: Evaluate both architectures
         if: runner.arch == 'ARM64'
