@@ -206,7 +206,7 @@ priv fn maintenance(s: Suite)
         let _ = finish(mut job, args, Options {})?
     }
 
-    let _ = expect(s, clean, Options { short: true, shell: r#"
+    let cleared = expect(s, clean, Options { short: true, shell: r#"
         dir="$SANDBOX_STATE/cache/readonly"
         mkdir -p "$dir/sub"
         ln keep "$dir/sub/hardlink"
@@ -217,6 +217,7 @@ priv fn maintenance(s: Suite)
         "$@"
         test ! -w keep
     "# })?
+    check(cleared == "Cleared $cache\n", "unexpected cache clean output: $cleared")?
     check(std.sys.Fs.list(cache)?.is_empty(), "cache clean left entries")?
     check(text("${s.work}/keep")? == "workspace", "cache clean followed a workspace link")?
     check(text(paths)? == manifest && std.sys.Fs.read_link(root)? == target &&

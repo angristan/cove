@@ -24,8 +24,8 @@ priv fn manage_cache(state: str, clean: bool)
     let lock = lock_file("$state/cache.lock", mode)?
     defer std.os.close_quiet(move lock)
     check_mounts(cache)?
-    let bin = config("COREUTILS")
     if !clean {
+        let bin = config("COREUTILS")
         storage_command(lock.borrow().raw_fd(), ["$bin/du", "-shx", "--", cache])?
         return
     }
