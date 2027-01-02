@@ -1,5 +1,21 @@
 namespace dogrun
 
+test "only explicit python3 combines direct module names, preserving command order" {
+    let tools = requested_tools(["python3Packages.pillow", "git", "python3", "python3Packages.jinja2",
+        "python3Packages.pillow", "python3Packages.pillow.dev", "python312Packages.other"])
+    assert tools.len() == 7
+    assert tools[0].key == "python3Packages.pillow"
+    assert tools[1].key == "git"
+    assert tools[2].name == "python3"
+    assert tools[2].modules == "jinja2,pillow"
+    assert tools[2].key.starts_with("python3@")
+    let reordered = requested_tools(["python3", "python3Packages.jinja2", "python3Packages.pillow"])
+    assert tools[2].key == reordered[0].key
+    assert tools[2].key != requested_tools(["python3", "python3Packages.pillow"])[0].key
+    assert requested_tools(["python3"])[0].key == "python3"
+    assert requested_tools(["python3Packages.pillow"]).len() == 1
+}
+
 test "provisioning timeout is a finite positive duration" {
     assert provisioning_timeout("1")? == 1000000000
     assert provisioning_timeout("1800")? == 1800000000000

@@ -67,8 +67,9 @@ uses [local registries](../tests/registry.blood) to test package downloads
 and offline installs.
 
 The optional suite also provisions
-Go, Bun, uv, Jekyll, Cargo, Clang, patchelf and Playwright browsers, which
-can require large downloads. It checks concurrent Bun installs, offline
+Go, Bun, uv, Python with Jinja, Pillow and Pygments, Jekyll, Cargo, Clang,
+patchelf and Playwright browsers, which can require large downloads.
+It checks concurrent Bun installs, offline
 reuse in a third workspace and Go compiler reuse across workspaces.
 It also runs a temporary Playwright spec to check visible text and
 `navigator.onLine` in Chromium:

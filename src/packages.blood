@@ -84,11 +84,45 @@ priv fn provision_slot(state: str, name: str, deadline: u64) -> std.os.Fd
     }
 }
 
-priv fn tool_paths(state: str, dir: str, name: str) -> Vec<str>
+// Keep each package's executable output at its original PATH position.
+// Only the explicitly requested interpreter gets a combined environment.
+priv struct Tool {
+    name: str
+    key: str
+    modules: str = ""
+}
+
+priv fn requested_tools(names: Vec<str>) -> Vec<Tool> {
+    let modules: Vec<str> = []
+    let prefix = "python3Packages."
+    for name in names {
+        if name.starts_with(prefix) && !name[prefix.len()..].contains(".") {
+            modules.push(name[prefix.len()..].clone())
+        }
+    }
+    modules.sort()
+    modules.dedup()
+    let tools: Vec<Tool> = []
+    for name in names {
+        if name == "python3" && !modules.is_empty() {
+            // Commas separate validated names. '@' cannot occur in a package
+            // name, and a digest keeps long sets within a single directory name.
+            let list = std.text.join(modules, ",")
+            let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(list)))
+            tools.push(Tool { name: name.clone(), key: "python3@$digest", modules: move list })
+        } else {
+            tools.push(Tool { name: name.clone(), key: name.clone() })
+        }
+    }
+    tools
+}
+
+priv fn tool_paths(state: str, dir: str, tool: Tool) -> Vec<str>
     needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
     fails { Failure, std.sys.IoError } {
     if cached_tools(dir)? is .Some(paths) { return paths }
 
+    let name = tool.name
     let timeout = if std.sys.Env.var_bytes("DOGRUN_PROVISION_TIMEOUT") is .Some(raw) {
         provisioning_timeout(raw.to_str() ?? "")?
     } else { 1800 * 1000000000 }
@@ -104,7 +138,8 @@ priv fn tool_paths(state: str, dir: str, name: str) -> Vec<str>
         "--max-jobs", "1", "--builders", "",
         "--option", "allow-import-from-derivation", "false",
         "--file", config("PACKAGE"), "--arg", "nixpkgs", config("NIXPKGS"),
-        "--argstr", "name", name.clone(), "--out-link", "$dir/root",
+        "--argstr", "name", name.clone(), "--argstr", "pythonModules", tool.modules.clone(),
+        "--out-link", "$dir/root",
     ], name, deadline)?
     let root = built.trim()
     if built.lines().len() != 1 || !store_target(root) {
@@ -148,15 +183,16 @@ priv fn mount_tools(mut cmd: Vec<str>, mut locks: Vec<std.os.Fd>, state: str, na
         if proxy { all.append_move(std.sys.Fs.read_text(config("RELAY"))?.lines()) }
         // Reserve the entire request before any cold package can block.
         let base = tool_base(state)?
-        for name in names {
-            let dir = "$base/$name"
+        let requested = requested_tools(names)
+        for tool in requested {
+            let dir = "$base/${tool.key}"
             std.sys.Fs.make_dir_all(dir)?
             locks.push_linear(lock_file("$dir/lock", .Shared)?)
         }
-        for name in names {
-            let tools = tool_paths(state, "$base/$name", name)?
+        for tool in requested {
+            let tools = tool_paths(state, "$base/${tool.key}", tool)?
             if tools.is_empty() { fail Failure { message: "empty Nix manifest" } }
-            if name == "playwright-browsers" {
+            if tool.name == "playwright-browsers" {
                 setting(mut cmd, "PLAYWRIGHT_BROWSERS_PATH", tools[0])
                 setting(mut cmd, "FONTCONFIG_FILE", config("BROWSER_FONTS"))
             } else {

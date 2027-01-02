@@ -90,10 +90,19 @@ The [resolver](../nix/package.nix) also maps `pnpm`, `git` and
 `playwright-browsers` to specific outputs. It accepts neither Nix expressions
 nor arbitrary flake URLs.
 
-`--packages` adds executables to `PATH`. For a script that uses only
-Python’s standard library, run `dogrun --packages python3 -- python3 script.py`.
-Adding `python3Packages.pillow` doesn’t put Pillow on Python’s import path.
-Use a project environment with the modules your script needs.
+`--packages` adds executables to `PATH`. For a Python script that uses
+only the standard library, run `dogrun --packages python3 -- python3 script.py`.
+To import third-party modules, request `python3` and the corresponding
+`python3Packages.<name>` attributes together:
+
+```sh
+dogrun --scratch --packages python3,python3Packages.pillow,python3Packages.jinja2 -- \
+  python3 -c 'from PIL import Image; from jinja2 import Template'
+```
+
+Dogrun uses Nix’s `python3.withPackages` to include the modules and their
+Python dependencies. Package order doesn’t affect imports. Without an explicit
+`python3`, you still get the requested packages’ commands on `PATH`.
 
 Save results in `/workspace` if you want to keep them. The compiler example
 leaves the executable in `/tmp`, so it disappears on exit.

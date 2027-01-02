@@ -19,6 +19,11 @@ Dogrun looks for a manifest keyed by the nixpkgs revision, the platform-specific
 package selection recipe and the name `bun`. The manifest lists the paths
 in the Nix store that Bun needs to run. Nix calls that set the *runtime closure*.
 
+When you request `python3` with `python3Packages.<name>` attributes, Dogrun
+keys the interpreter manifest by the sorted set of module names. A plain
+`python3` request keeps its own manifest. Each module also keeps its usual
+binary output so its commands stay in the requested order on `PATH`.
+
 If the manifest and its garbage collection root are valid, Dogrun can start
 the sandbox without invoking Nix, even while another package is being built.
 Multiple projects use the same store files.

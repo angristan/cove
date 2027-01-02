@@ -64,6 +64,7 @@ priv fn suite(args: Vec<str>)
             go_cache(s)?
         },
         {
+            python(builds)?
             jekyll(builds)?
             loader(builds)?
             cargo(builds)?

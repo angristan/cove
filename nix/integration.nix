@@ -38,6 +38,11 @@ let
             pnpm_11
             bun
             uv
+            (import ./package.nix {
+              inherit nixpkgs system;
+              name = "python3";
+              pythonModules = "jinja2,pillow,pygments";
+            })
             ruby
             jekyll
             patchelf
